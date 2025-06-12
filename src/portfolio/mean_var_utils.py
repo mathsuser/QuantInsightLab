@@ -1,0 +1,435 @@
+"""
+mean_var_utils.py
+
+
+Mean-Variance Optimization module:
+- Builds efficient frontier and MSR/GMV portfolios
+- Performs backtesting using sliding window strategies
+- Contains optimization routines and calibration utilities
+
+
+Depends on: statistics.py for risk metrics;  core.py for portfolio calculations.
+
+Future roadmap:
+- Add shrinkage options for covariance (sample, shrinkage, constant correlation)
+- Allow dynamic constraints (e.g., sector, ESG)
+- Includes scenario generators for dynamic allocation
+
+
+Used for: MVO-based backtests, scenario testing, and benchmark portfolio construction.
+
+Author: Fatima-Ezzahra Jabiri
+Date: 2025-06-04
+"""
+
+import os
+import sys
+sys.path.append("../../src")
+import pandas as pd
+import numpy as np
+from scipy.optimize import minimize
+import performance.statistics as stats
+import portfolio.core as core
+
+
+
+# --- Mean Variance Portfolio Optimization ---
+
+
+def minimize_vol(target_return, er, cov):
+    """
+    Returns the optimal weights that achieve the target return
+    given a set of expected returns and a covariance matrix
+    """
+    n = er.shape[0]
+    init_guess = np.repeat(1/n, n)
+    bounds = ((0.0, 1.0),) * n # an N-tuple of 2-tuples!
+    # construct the constraints
+    weights_sum_to_1 = {'type': 'eq',
+                        'fun': lambda weights: np.sum(weights) - 1
+    }
+    return_is_target = {'type': 'eq',
+                        'args': (er,),
+                        'fun': lambda weights, er: target_return - core.portfolio_return(weights,er)
+    }
+    weights = minimize(core.portfolio_vol, init_guess,
+                       args=(cov,), method='SLSQP',
+                       options={'disp': False},
+                       constraints=(weights_sum_to_1,return_is_target),
+                       bounds=bounds)
+    return weights.x
+
+def msr(riskfree_rate, er, cov):
+    """
+    Returns the weights of the portfolio that gives you the maximum sharpe ratio
+    given the riskfree rate and expected returns and a covariance matrix
+    """
+    n = er.shape[0]
+    init_guess = np.repeat(1/n, n)
+    bounds = ((0.0, 1.0),) * n # an N-tuple of 2-tuples!
+    # construct the constraints
+    weights_sum_to_1 = {'type': 'eq',
+                        'fun': lambda weights: np.sum(weights) - 1
+    }
+    def neg_sharpe(weights, riskfree_rate, er, cov):
+        """
+        Returns the negative of the sharpe ratio
+        of the given portfolio
+        """
+        r = core.portfolio_return(weights, er)
+        vol = core.portfolio_vol(weights, cov)
+        return -(r - riskfree_rate)/vol
+    
+    weights = minimize(neg_sharpe, init_guess,
+                       args=(riskfree_rate, er, cov), method='SLSQP',
+                       options={'disp': False},
+                       constraints=(weights_sum_to_1,),
+                       bounds=bounds)
+    return weights.x
+
+def gmv(cov):
+    """
+    Returns the weights of the Global Minimum Volatility portfolio
+    given a covariance matrix
+    """
+    n = cov.shape[0]
+    return msr(0, np.repeat(1, n), cov)
+
+def optimal_weights(n_points, er, cov):
+    """
+    Returns a list of weights that represent a grid of n_points on the efficient frontier
+    """
+    target_rs = np.linspace(er.min(), er.max(), n_points)
+    weights = [minimize_vol(target_return, er, cov) for target_return in target_rs]
+    return weights
+
+def apply_mean_var(rf, inputs_df):
+    """
+    Returns two DataFrames:
+    - stats_df: per-period portfolio metrics
+    - weights_df: per-period asset weights
+    """
+    stats_records = []
+    weights_records = []
+    period_labels = []
+
+    for _, row in inputs_df.iterrows():
+        rets = row['Expected Returns']
+        cov = row['Covariance Matrix']
+        period_label = f"{row['Start Date']} to {row['End Date']}"
+        
+        # Optimal weights
+        w_msr = pd.Series(msr(rf, rets, cov), index=rets.index).round(4)
+        weights_records.append(w_msr)
+        period_labels.append(period_label)
+
+        # Performance metrics
+        r_msr = core.portfolio_return(w_msr, rets).round(4)
+        vol_msr = (core.portfolio_vol(w_msr, cov)).round(4)
+        sharpe_msr = ((r_msr - rf) / vol_msr).round(4)
+
+        stats_records.append({
+            "Period": period_label,
+            "Portfolio Return": r_msr,
+            "Portfolio Volatility": vol_msr,
+            "Sharpe Ratio": sharpe_msr
+        })
+
+    stats_df = pd.DataFrame(stats_records).set_index("Period")
+    weights_df = pd.DataFrame(weights_records, index=period_labels)
+
+    return stats_df, weights_df
+
+
+
+### --- Plotting Functions ---
+
+def plot_ef(n_points, er, cov, style='.-', legend=False, show_cml=False, riskfree_rate=0, show_ew=False, show_gmv=False):
+    """
+    Plots the multi-asset efficient frontier
+    """
+    weights = optimal_weights(n_points, er, cov)
+    rets = [core.portfolio_return(w, er) for w in weights]
+    vols = [core.portfolio_vol(w, cov) for w in weights]
+    ef = pd.DataFrame({
+        "Returns": rets, 
+        "Volatility": vols
+    })
+    ax = ef.plot.line(x="Volatility", y="Returns", style=style, legend=legend)
+    if show_cml:
+        ax.set_xlim(left = 0)
+        # get MSR
+        w_msr = msr(riskfree_rate, er, cov)
+        r_msr = core.portfolio_return(w_msr, er)
+        vol_msr = core.portfolio_vol(w_msr, cov)
+        # add CML
+        cml_x = [0, vol_msr]
+        cml_y = [riskfree_rate, r_msr]
+        ax.plot(cml_x, cml_y, color='green', marker='o', linestyle='dashed', linewidth=2, markersize=10)
+    if show_ew:
+        n = er.shape[0]
+        w_ew = np.repeat(1/n, n)
+        r_ew = core.portfolio_return(w_ew, er)
+        vol_ew = core.portfolio_vol(w_ew, cov)
+        # add EW
+        ax.plot([vol_ew], [r_ew], color='goldenrod', marker='o', markersize=10)
+    if show_gmv:
+        w_gmv = gmv(cov)
+        r_gmv = core.portfolio_return(w_gmv, er)
+        vol_gmv = core.portfolio_vol(w_gmv, cov)
+        # add EW
+        ax.plot([vol_gmv], [r_gmv], color='midnightblue', marker='o', markersize=10)
+        
+        return ax
+    
+
+#--- Buy and hold backtesting --- 
+
+def weight_ew(r, cap_weights=None, max_cw_mult=None, microcap_threshold=None, **kwargs):
+    """
+    Returns the weights of the EW portfolio based on the asset returns "r" as a DataFrame
+    If supplied a set of capweights and a capweight tether, it is applied and reweighted 
+    """
+    n = len(r.columns)
+    ew = pd.Series(1/n, index=r.columns)
+    if cap_weights is not None:
+        cw = cap_weights.loc[r.index[0]] # starting cap weight
+        ## exclude microcaps
+        if microcap_threshold is not None and microcap_threshold > 0:
+            microcap = cw < microcap_threshold
+            ew[microcap] = 0
+            ew = ew/ew.sum()
+        #limit weight to a multiple of capweight
+        if max_cw_mult is not None and max_cw_mult > 0:
+            ew = np.minimum(ew, cw*max_cw_mult)
+            ew = ew/ew.sum() #reweight
+    return ew
+
+def weight_cw(r, cap_weights, **kwargs):
+    """
+    Returns the weights of the CW portfolio based on the time series of capweights
+    """
+    w = cap_weights.loc[r.index[1]]
+    return w/w.sum()
+
+def backtest_ws(r, estimation_window=60, weighting=weight_ew, verbose=False, **kwargs):
+    """
+    Backtests a given weighting scheme, given some parameters:
+    r : asset returns to use to build the portfolio
+    estimation_window: the window to use to estimate parameters
+    weighting: the weighting scheme to use, must be a function that takes "r", and a variable number of keyword-value arguments
+    """
+    n_periods = r.shape[0]
+    # return windows
+    windows = [(start, start+estimation_window) for start in range(n_periods-estimation_window)]
+    weights = [weighting(r.iloc[win[0]:win[1]], **kwargs) for win in windows]
+    # convert List of weights to DataFrame
+    weights = pd.DataFrame(weights, index=r.iloc[estimation_window:].index, columns=r.columns)
+    returns = (weights * r).sum(axis="columns",  min_count=1) #mincount is to generate NAs if all inputs are NAs
+    return returns
+
+def sample_cov(r, **kwargs):
+    """
+    Returns the sample covariance of the supplied returns
+    """
+    return r.cov()
+
+def weight_gmv(r, cov_estimator=sample_cov, **kwargs):
+    """
+    Produces the weights of the GMV portfolio given a covariance matrix of the returns 
+    """
+    est_cov = cov_estimator(r, **kwargs)
+    return gmv(est_cov)
+
+def cc_cov(r, **kwargs):
+    """
+    Estimates a covariance matrix by using the Elton/Gruber Constant Correlation model
+    """
+    rhos = r.corr()
+    n = rhos.shape[0]
+    # this is a symmetric matrix with diagonals all 1 - so the mean correlation is ...
+    rho_bar = (rhos.values.sum()-n)/(n*(n-1))
+    ccor = np.full_like(rhos, rho_bar)
+    np.fill_diagonal(ccor, 1.)
+    sd = r.std()
+    return pd.DataFrame(ccor * np.outer(sd, sd), index=r.columns, columns=r.columns)
+
+def shrinkage_cov(r, delta=0.5, **kwargs):
+    """
+    Covariance estimator that shrinks between the Sample Covariance and the Constant Correlation Estimators
+    """
+    prior = cc_cov(r, **kwargs)
+    sample = sample_cov(r, **kwargs)
+    return delta*prior + (1-delta)*sample
+
+
+def buy_and_hold(returns_df, weights, start_date, end_date, initial_wealth=1.0, return_all=False):
+    """
+    Backtest a buy-and-hold portfolio and optionally return performance metrics.
+
+    Parameters:
+        returns_df (pd.DataFrame): Monthly return series (T x N).
+        weights (pd.Series or np.ndarray): Portfolio weights (aligned with columns).
+        start_date, end_date (str or Timestamp): Backtest window.
+        initial_wealth (float): Starting capital.
+        return_all (bool): If True, return wealth path, CAGR, final weights.
+
+    Returns:
+        pd.Series or dict: Wealth path or dict with wealth, CAGR, final weights.
+    """
+    # 1. Slice period
+    rets = returns_df.loc[start_date:end_date]
+
+    # 2. Convert weights to Series, align order
+    if isinstance(weights, np.ndarray):
+        weights = pd.Series(weights, index=rets.columns)
+    else:
+        weights = weights.loc[rets.columns]
+
+    # 3. Portfolio return series
+    port_rets = rets @ weights
+
+    # 4. Wealth path
+    wealth = (1 + port_rets).cumprod() * initial_wealth
+
+    if not return_all:
+        return wealth
+
+    # 5. CAGR
+    n_years = len(port_rets) / 12
+    cagr = (wealth.iloc[-1] / initial_wealth) ** (1 / n_years) - 1
+
+    # 6. Final asset weights (due to compounding drift)
+    asset_wealth = (1 + rets).cumprod() * weights * initial_wealth
+    final_weights = asset_wealth.iloc[-1] / asset_wealth.iloc[-1].sum()
+    final_weights = final_weights.round(4)
+
+    return {
+        "Wealth Path": wealth,
+        "Final Wealth": round(wealth.iloc[-1], 4),
+        "CAGR": round(cagr, 4),
+        "Final Weights": final_weights
+    }
+
+
+
+
+# --- Helpers ---
+def calibrate_params(
+    rets_df, 
+    start_date=None, 
+    end_date=None, 
+    use_arithmetic_mean=True, 
+    annualize=True, 
+    periods_per_year=12
+):
+    """
+    Calculates expected returns and covariance over a given period.
+    
+    Parameters:
+    - rets_df: DataFrame of returns (monthly, columns=assets)
+    - start_date, end_date: calibration window (optional)
+    - use_arithmetic_mean: if True, use arithmetic mean; else use CAGR (geometric mean)
+    - annualize: if True, annualize returns and cov; else keep at data frequency
+    - periods_per_year: 12 for monthly, 1 for annual, 252 for daily, etc.
+    
+    Returns:
+    - df_rets: sliced and cleaned returns DataFrame
+    - rets: expected returns vector (Series)
+    - cov: covariance matrix (DataFrame)
+    """
+    df_rets = rets_df[start_date:end_date]
+    n_before = len(df_rets)
+    df_rets = df_rets.dropna()
+    n_after = len(df_rets)
+    if n_after < n_before:
+        print(f"Warning: Dropped {n_before - n_after} rows with NaNs in calibration window.")
+    if df_rets.empty:
+        raise ValueError("No data available for the specified period after dropping NaNs.")
+
+    if use_arithmetic_mean:
+        rets = df_rets.mean()
+        if annualize:
+            rets = rets * periods_per_year
+    else:
+        # Use geometric mean (CAGR)
+        rets = stats.calculate_cagr(df_rets, periods_per_year=periods_per_year)
+        if not annualize:
+            # Convert annualized CAGR to period (e.g., monthly) CAGR
+            rets = (1 + rets) ** (1 / periods_per_year) - 1
+
+    cov = df_rets.cov()
+    if annualize:
+        cov = cov * periods_per_year
+
+    return df_rets, rets, cov
+
+
+
+def calculate_inputs(rets_df, time_periods):
+    """ 
+    Calculates the mean-variance inputs (expected return vector and covariance matrix) 
+    over rolling time windows defined in `time_periods`.
+    """
+    records = []
+
+    for _, row in time_periods.iterrows():
+        start = row['Start Date']
+        end = row['End Date']
+
+        _, rets, cov = calibrate_params(rets_df, start, end)
+        record = {
+            'Start Date': start,
+            'End Date': end,
+            'Expected Returns': rets,     # Series
+            'Covariance Matrix': cov      # DataFrame
+        }
+        records.append(record)
+
+    return pd.DataFrame(records)
+
+
+def extract_expected_returns_df(inputs_df):
+    """
+    Extracts and organizes expected returns from the output of `calculate_inputs()` 
+    into a DataFrame: one row per period, one column per asset.
+    """
+    rows = []
+    index = []
+
+    for _, row in inputs_df.iterrows():
+        rets = row['Expected Returns']
+        period_label = f"{row['Start Date']} to {row['End Date']}"
+        rows.append(rets)
+        index.append(period_label)
+
+    rets_df = pd.DataFrame(rows, index=index)
+    rets_df.index.name = "Period"
+    return rets_df
+
+
+
+def run_scenarios(rets_df, scenario_config, initial_wealth=1.0):
+    """
+    Runs multiple backtest scenarios given a list of (label, weights, start_date, end_date) tuples.
+
+    Returns:
+        results_df: performance summary
+        wealth_dict: {label: pd.Series of wealth path}
+    """
+    summary_records = []
+    wealth_paths = {}
+
+    for label, weights, start, end in scenario_config:
+        result = buy_and_hold(rets_df, weights, start, end, initial_wealth=initial_wealth, return_all=True)
+
+        summary_records.append({
+            "Scenario": label,
+            "Start": start,
+            "End": end,
+            "CAGR": result["CAGR"],
+            "Final Wealth": result["Wealth Path"].iloc[-1]
+        })
+        wealth_paths[label] = result["Wealth Path"]
+
+    return pd.DataFrame(summary_records), wealth_paths
