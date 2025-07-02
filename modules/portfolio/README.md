@@ -1,18 +1,34 @@
 # Module: Portfolio Construction
 
 ## 🎯 Purpose
-Introduce foundational models for building and analyzing multi-asset portfolios.
+Introduce foundational and advanced models for building and analyzing multi-asset portfolios — from classical theory to robust, real-world implementations.
 
 ## 👥 Audience
-Aspiring quants, finance students, and anyone learning structured portfolio theory.
+Aspiring quants, finance students, and advanced retail investors seeking a principled, transparent approach to portfolio optimization.
 
 ## 📚 Contents
-- Mean-variance optimization
-- Application to Strategic Asset Allocation (SAA)
-- Portfolio statistics and diagnostics
+
+### 🟢 Core
+- [📘 Classical Mean-Variance Optimization](./mean_var_core.md)  
+  The foundational Markowitz framework, including assumptions, math, and implementation for strategic asset allocation.
+
+### 🧠 Advanced Framework
+- [🧠 Enhanced Mean-Variance Framework](./mean_var_advanced.md)  
+  Overview of robust portfolio construction using better inputs, priors, and economic structure.
+- [⚖️ Agnostic Priors for Expected Returns](./agnostic_priors.md)  
+  Optimization under neutral assumptions — GMV, diversification ratio, Treynor ratio formulations.
+- [📊 Factor-Based Return Models](./factor_models.md)  
+  Introduction to return forecasting using macro, fundamental, and style factors.
+- [🧬 Fama-French Models for Equities](./fama_french_models.md)  
+  Detailed construction, intuition, and limitations of Fama-French 3/5/6 factor models.
+
+## 📈 Diagnostics & Implementation
+- Portfolio statistics and decomposition (coming soon)
+- Shrinkage diagnostics and random matrix theory (coming soon)
+- Factor-based performance attribution (planned)
 
 ## 🔜 Upcoming
-- Covariance estimation methods
-- Black-Litterman model
-- Rolling backtests of rebalancing strategies
-- GARCH models, stationarity testing
+- Black-Litterman model integration
+- Dynamic covariance models (e.g., GARCH, DCC)
+- Rolling backtests and rebalancing simulations
+- Stationarity and regime shift testing
