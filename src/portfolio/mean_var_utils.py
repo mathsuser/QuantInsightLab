@@ -11,7 +11,6 @@ Mean-Variance Optimization module:
 Depends on: statistics.py for risk metrics;  core.py for portfolio calculations.
 
 Future roadmap:
-- Add shrinkage options for covariance (sample, shrinkage, constant correlation)
 - Allow dynamic constraints (e.g., sector, ESG)
 - Includes scenario generators for dynamic allocation
 
@@ -61,8 +60,19 @@ def minimize_vol(target_return, er, cov):
 
 def msr(riskfree_rate, er, cov):
     """
-    Returns the weights of the portfolio that gives you the maximum sharpe ratio
-    given the riskfree rate and expected returns and a covariance matrix
+    Returns the weights of the portfolio that gives you the maximum Sharpe ratio.
+
+    Parameters:
+        riskfree_rate (float): Risk-free rate per holding period (e.g., monthly if using monthly returns).
+        er (pd.Series or np.ndarray): Expected returns vector per holding period (not annualized).
+        cov (pd.DataFrame or np.ndarray): Covariance matrix of returns per holding period.
+
+    Note:
+        All inputs (riskfree_rate, er, cov) must be at the same frequency as your holding period (e.g., monthly, yearly).
+        For annualized optimization, annualize all inputs before calling this function.
+
+    Returns:
+        np.ndarray: Optimal portfolio weights that maximize the Sharpe ratio.
     """
     n = er.shape[0]
     init_guess = np.repeat(1/n, n)
@@ -86,6 +96,39 @@ def msr(riskfree_rate, er, cov):
                        constraints=(weights_sum_to_1,),
                        bounds=bounds)
     return weights.x
+
+
+# Time varying risk free rate 
+
+def msr_timevarying_rf(er_excess, cov):
+    """
+    Computes the Maximum Sharpe Ratio (MSR) portfolio weights under long-only constraints,
+    using excess returns (i.e., asset returns minus risk-free rate) and the covariance matrix.
+
+    Parameters:
+        er_excess (np.ndarray or pd.Series): Vector of expected excess returns for each asset.
+        cov (np.ndarray or pd.DataFrame): Covariance matrix of asset excess returns.
+
+    Returns:
+        np.ndarray: Optimal portfolio weights (sum to 1, all weights >= 0).
+
+    Notes:
+        - This optimizer assumes the risk-free rate may be time-varying and that the input
+          expected returns are already excess returns.
+        - The optimization is performed under long-only constraints (no short selling).
+    """
+
+    n = er_excess.shape[0]
+    init_guess = np.repeat(1/n, n)
+    bounds = ((0.0, 1.0),) * n
+    weights_sum_to_1 = {'type': 'eq', 'fun': lambda w: np.sum(w) - 1}
+    def neg_sharpe(w, er_excess, cov):
+        r = core.portfolio_return(w, er_excess)
+        vol = core.portfolio_vol(w, cov)
+        return -r / vol
+    result = minimize(neg_sharpe, init_guess, args=(er_excess, cov), method='SLSQP',
+                      constraints=(weights_sum_to_1,), bounds=bounds)
+    return result.x
 
 def gmv(cov):
     """
@@ -227,40 +270,6 @@ def backtest_ws(r, estimation_window=60, weighting=weight_ew, verbose=False, **k
     weights = pd.DataFrame(weights, index=r.iloc[estimation_window:].index, columns=r.columns)
     returns = (weights * r).sum(axis="columns",  min_count=1) #mincount is to generate NAs if all inputs are NAs
     return returns
-
-def sample_cov(r, **kwargs):
-    """
-    Returns the sample covariance of the supplied returns
-    """
-    return r.cov()
-
-def weight_gmv(r, cov_estimator=sample_cov, **kwargs):
-    """
-    Produces the weights of the GMV portfolio given a covariance matrix of the returns 
-    """
-    est_cov = cov_estimator(r, **kwargs)
-    return gmv(est_cov)
-
-def cc_cov(r, **kwargs):
-    """
-    Estimates a covariance matrix by using the Elton/Gruber Constant Correlation model
-    """
-    rhos = r.corr()
-    n = rhos.shape[0]
-    # this is a symmetric matrix with diagonals all 1 - so the mean correlation is ...
-    rho_bar = (rhos.values.sum()-n)/(n*(n-1))
-    ccor = np.full_like(rhos, rho_bar)
-    np.fill_diagonal(ccor, 1.)
-    sd = r.std()
-    return pd.DataFrame(ccor * np.outer(sd, sd), index=r.columns, columns=r.columns)
-
-def shrinkage_cov(r, delta=0.5, **kwargs):
-    """
-    Covariance estimator that shrinks between the Sample Covariance and the Constant Correlation Estimators
-    """
-    prior = cc_cov(r, **kwargs)
-    sample = sample_cov(r, **kwargs)
-    return delta*prior + (1-delta)*sample
 
 
 def buy_and_hold(returns_df, weights, start_date, end_date, initial_wealth=1.0, return_all=False):

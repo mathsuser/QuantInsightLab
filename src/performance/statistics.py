@@ -3,7 +3,7 @@ statistics.py
 
 Performance metrics and diagnostics module.
 Contains functions to compute:
-- CAGR, Volatility, Sharpe ratio
+- CAGR, Volatility, Sharpe ratio, Sharpe ratio with time series risk-free rates
 - Skewness, Kurtosis
 - Value at Risk (VaR) and Conditional VaR (CVaR)
 - Drawdowns
@@ -87,6 +87,7 @@ def calculate_volatility(returns, periods_per_year=12):
 def sharpe_ratio(r, riskfree_rate, periods_per_year):
     """
     Computes the annualized sharpe ratio of a set of returns
+    Assumes an annual riskfree rate is provided, and converts it to a per-period rate.
     """
     # convert the annual riskfree rate to per period
     rf_per_period = (1+riskfree_rate)**(1/periods_per_year)-1
@@ -96,7 +97,20 @@ def sharpe_ratio(r, riskfree_rate, periods_per_year):
     return ann_ex_ret/ann_vol
 
 
-
+def sharpe_ratio_timeseries(r, rf_series, periods_per_year=12):
+    """
+    Computes the annualized Sharpe ratio using a time series of risk-free rates.
+    Parameters:
+        r (pd.Series): Asset returns.
+        rf_series (pd.Series): Risk-free rate time series (aligned with r).
+        periods_per_year (int): Number of periods per year.
+    Returns:
+        float: Annualized Sharpe ratio.
+    """
+    excess_ret = r - rf_series
+    ann_ex_ret = calculate_cagr(excess_ret, periods_per_year)
+    ann_vol = calculate_volatility(excess_ret, periods_per_year)
+    return ann_ex_ret / ann_vol
 
 def calculate_drawdown(return_series: pd.Series):
     """Takes a time series of asset returns.

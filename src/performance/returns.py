@@ -12,6 +12,7 @@ Outputs include:
 - Monthly nominal and real returns
 - Wealth paths in nominal and real terms
 - Cumulative returns
+- Excess returns (over risk-free rate)
 - Total return indexes (TR Index) for reinvestment modeling
 
 Parameters allow:
@@ -79,6 +80,49 @@ def compute_returns(price_df, method='arithmetic', auto_adjust=False, asset_labe
 
     return df[["Monthly Return"] + (["Asset"] if asset_label else [])]
 
+#--- Excess Returns ---
+
+def compute_excess_returns(rets_df, factor_df):
+    """
+    Computes excess returns for a given asset returns dataframe and factor dataframe.
+
+    Parameters:
+    ----------
+    rets_df : pd.DataFrame
+        DataFrame of total returns (indexed by date, columns = tickers).
+    factor_df : pd.DataFrame
+        DataFrame of factors with 'RF' column (indexed by date).
+
+    Returns:
+    -------
+    excess_returns_df : pd.DataFrame
+        Excess returns aligned with factor data (index-aligned).
+    Raises
+    ------
+    ValueError: If 'RF' column is missing or no overlapping dates.
+    """
+ # Handle factor_df as Series or DataFrame
+    if isinstance(factor_df, pd.Series):
+        rf_series = factor_df
+    elif isinstance(factor_df, pd.DataFrame):
+        if 'RF' not in factor_df.columns:
+            raise ValueError("factor_df must contain a column named 'RF' for the risk-free rate.")
+        rf_series = factor_df['RF']
+    else:
+        raise TypeError("factor_df must be a pandas DataFrame or Series.")
+
+
+    # Align indexes
+    common_index = rets_df.index.intersection(factor_df.index)
+    rets_aligned = rets_df.loc[common_index]
+    rf_aligned = rf_series.loc[common_index]
+    
+
+
+    # Subtract RF to compute excess returns
+    excess_returns_df = rets_aligned.subtract(rf_aligned, axis=0)
+
+    return excess_returns_df
 
 
 def compound(r):

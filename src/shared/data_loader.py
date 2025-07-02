@@ -3,6 +3,7 @@ import pandas as pd
 from fredapi import Fred
 import numpy as np
 import yfinance as yf
+import os
 
 """
 Module: data_loader.py
@@ -19,6 +20,8 @@ Usage:
     - Standardize asset DataFrames for unified analysis.
     - Merge multiple asset DataFrames into a single time-aligned DataFrame.
     - Convert annual rates to monthly rates.
+    - Load and preprocess Fama-French 5-Factor data for both monthly and daily frequencies.
+
 
 
 Author: Fatima Ezzahra Jabiri
@@ -636,3 +639,76 @@ def convert_annual_to_monthly_rate(df, annual_col, out_col="Monthly_Rate", metho
 
     df[out_col] = monthly * 100 if as_percent else monthly
     return df
+
+
+
+
+
+# === File paths (flat structure for now) ===
+RAW_FOLDER = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../data/raw"))
+MONTHLY_FILE = os.path.join(RAW_FOLDER, "fama_french_5f_monthly.pkl")
+DAILY_FILE = os.path.join(RAW_FOLDER, "fama_french_5f_daily.pkl")
+
+def load_fama_french_5f(freq='monthly'):
+    """
+    Load Fama-French 5-Factor data from raw storage.
+    
+    Parameters
+    ----------
+    freq : str
+        'monthly' or 'daily'
+    
+    Returns
+    -------
+    pandas.DataFrame
+        Clean factor dataframe
+    """
+    if freq == 'monthly':
+        file_path = MONTHLY_FILE
+    elif freq == 'daily':
+        file_path = DAILY_FILE
+    else:
+        raise ValueError("Frequency must be 'monthly' or 'daily'")
+
+    print(f"Loading the {freq} returns in decimals - For percentages, multiply by 100!")
+    df = pd.read_pickle(file_path)
+    df = df.sort_index()
+    
+    return df
+
+
+
+
+def load_returns_from_folder(data_folder, return_col="Monthly Return"):
+    """
+    Loads and concatenates return series from pickled files in a folder.
+
+    Parameters
+    ----------
+    data_folder : str
+        Path to the folder containing .pkl files for each asset.
+    return_col : str
+        Name of the column containing returns in each file.
+
+    Returns
+    -------
+    pd.DataFrame
+        DataFrame of returns (indexed by date, columns = tickers).
+    """
+    import os
+    import pandas as pd
+
+    files = [f for f in os.listdir(data_folder) if f.endswith(".pkl") and not f.endswith("_prices.pkl")]
+    rets_list = []
+
+    for file in files:
+        ticker = file.replace(".pkl", "")
+        df = pd.read_pickle(os.path.join(data_folder, file))
+        if return_col not in df.columns:
+            print(f"Warning: '{return_col}' column not found in {file}")
+            continue
+        df_ticker = df[[return_col]].rename(columns={return_col: ticker})
+        rets_list.append(df_ticker)
+
+    rets_df = pd.concat(rets_list, axis=1, join="outer").sort_index()
+    return rets_df
