@@ -4,6 +4,8 @@ from fredapi import Fred
 import numpy as np
 import yfinance as yf
 import os
+import json
+from datetime import datetime
 
 """
 Module: data_loader.py
@@ -26,6 +28,7 @@ Usage:
 
 Author: Fatima Ezzahra Jabiri
 Created: 2025-06-04
+Last updated: 2025-07-18
 """
 
 # ------------------------------
@@ -97,6 +100,22 @@ def fetch_yahoo_data(
 
     return df.dropna(subset=["Price"], how="all")
 
+def pivot_asset_long_to_wide(df):
+    # Assumes columns: ['Ticker', 'Data_Type', 'Value']
+    wide = df.pivot_table(
+        index=df.index,
+        columns='Data_Type',
+        values='Value',
+        aggfunc='first'
+    )
+    # Rename columns to match expected: 'Price', 'Adj Close', 'Dividend'
+    wide = wide.rename(columns={
+        'Close': 'Price',
+        'Adj_Close': 'Adj Close',
+        'Dividends': 'Dividend'
+    })
+    return wide
+
 # Load Shiller data from an Excel file and process it
 def shiller_data(filename):
     """
@@ -124,7 +143,7 @@ def shiller_data(filename):
     data = df.dropna(subset=["DateStr", "DateDecimal"]).copy()
     data["Year"] = data["DateDecimal"].astype(int)
     data["Month"] = ((data["DateDecimal"] - data["Year"]) * 12 + 1).astype(int)
-    data["Date"] = pd.to_datetime(dict(year=data["Year"], month=data["Month"], day=1))
+    data["Date"] = pd.to_datetime(dict(year=data["Year"], month=data["Month"], day=1)) + pd.offsets.MonthEnd(0)
     data.set_index("Date", inplace=True)
     data.drop(columns=["Year", "Month", "DateStr", "DateDecimal"], inplace=True)
     return data
@@ -197,7 +216,8 @@ def build_full_cash_return_series(df_shiller, df_annual_rates, df_fedfunds, spre
     df_annual = df_annual[df_annual.index <= '2011-12-31']
     df_annual = pd.concat([first_row, df_annual])
     df_annual["Cash_Annual_Rate"] = (df_annual["1Y_Nominal_Rate"] - spread).clip(lower=0.0)
-    df_monthly = df_annual.resample('MS').ffill()
+    # FIX: Resample to month-end instead of month-start
+    df_monthly = df_annual.resample('ME').ffill()
     df_monthly["Cash_Monthly_Rate"] = (1 + df_monthly["Cash_Annual_Rate"] / 100) ** (1/12) - 1
 
     df_fedfunds_post2011 = df_fedfunds[df_fedfunds.index >= '2011-12-01'].copy()
@@ -216,91 +236,29 @@ def build_full_cash_return_series(df_shiller, df_annual_rates, df_fedfunds, spre
 # Load gold data from an Excel file and process it
 def process_gold_data(filename):
     """
-    Processes the gold data from the given Excel file and filters it to start from 1870-01-01.
-    
+    Processes the gold data from a CSV or Excel file and filters it to start from 1871-01-01.
+    Supports both .csv and .xls/.xlsx formats.
     Parameters:
-        filename (str): Path to the Excel file containing gold data.
-        
+        filename (str): Path to the gold data file (CSV or Excel).
     Returns:
-        pd.DataFrame: Filtered DataFrame with gold prices from 1870 onwards.
+        pd.DataFrame: Filtered DataFrame with gold prices from 1871 onwards.
     """
     import pandas as pd
-
-    xls = pd.ExcelFile(filename)
-
-    # Read the sheet, skipping header row if needed
-    df = pd.read_excel(xls, skiprows=1)
-    
+    # Detect file type
+    if filename.lower().endswith('.csv'):
+        df = pd.read_csv(filename)
+    else:
+        xls = pd.ExcelFile(filename)
+        df = pd.read_excel(xls, skiprows=1)
     # Rename columns for clarity
     df.columns = ["Date", "Gold Price"]
-    
-    # Convert 'Date' to datetime format
-    df["Date"] = pd.to_datetime(df["Date"])
-    
-    # Set 'Date' as index
+    # Convert 'Date' to datetime and set to end-of-month
+    df["Date"] = pd.to_datetime(df["Date"]) + pd.offsets.MonthEnd(0)
     df.set_index("Date", inplace=True)
-    
     # Filter to only include data from 1871-01-01 onwards
     df = df[df.index >= "1871-01-01"]
-    
     return df
 
-
-def download_btc_data(start_date="2010-07-01", end_date=None):
-    """
-    Downloads daily BTC-USD price data from Yahoo Finance silently and safely.
-    
-    Parameters:
-        start_date (str): Start date for download (default 2010-07-01).
-        end_date (str or None): End date (default: today).
-    
-    Returns:
-        pd.DataFrame: DataFrame with daily 'BTC Price' (adjusted close).
-    """
-    btc = yf.download(
-        "BTC-USD",
-        start=start_date,
-        end=end_date,
-        interval="1d",
-        auto_adjust=False,  # So we get 'Adj Close'
-        progress=False
-    )
-    
-    if btc.empty or "Adj Close" not in btc.columns:
-        print("Warning: Failed to download BTC-USD data.")
-        return pd.DataFrame(columns=["BTC Price"])
-    
-    # Flatten MultiIndex columns (if any)
-    if isinstance(btc.columns, pd.MultiIndex):
-        btc.columns = ['_'.join(filter(None, col)).strip() for col in btc.columns.values]
-
-    # Find the correct 'Adj Close' column (e.g., 'Adj Close_BTC-USD')
-    adj_close_cols = [col for col in btc.columns if "Adj Close" in col]
-    if not adj_close_cols:
-        print("Warning: Could not find 'Adj Close' in BTC data.")
-        return pd.DataFrame(columns=["BTC Price"])
-
-    # Rename to standard column
-    btc = btc[[adj_close_cols[0]]].rename(columns={adj_close_cols[0]: "BTC Price"})
-
-    
-    btc.index = pd.to_datetime(btc.index)
-  
-
-    return btc
-
-
-def resample_monthly(btc_df):
-    """
-    Resamples BTC daily prices to monthly (last day of month).
-    
-    Parameters:
-        btc_df (pd.DataFrame): Daily BTC prices.
-    
-    Returns:
-        pd.DataFrame: Monthly BTC prices.
-    """
-    return btc_df.resample("MS").last()
 
 # Process bonds data 
 
@@ -407,42 +365,6 @@ def get_yields_on_date(yc_df, target_date):
 
 # Load any data from yahoo finance
 
-# --- Data ---
-
-def fetch_data(tickers, start_date, end_date, frequency="daily", adjusted=True):
-    """
-    Fetch historical price data from Yahoo Finance.
-
-    Parameters:
-        tickers (list): List of ticker symbols (strings).
-        start_date (str): Start date in 'YYYY-MM-DD'.
-        end_date (str): End date in 'YYYY-MM-DD'.
-        frequency (str): 'daily', 'weekly', or 'monthly'.
-        adjusted (bool): If True, uses adjusted close (total return proxy).
-
-    Returns:
-        pd.DataFrame: DataFrame with columns ['Date', 'Ticker', 'Price'].
-    """
-    data = yf.download(tickers, start=start_date, end=end_date, auto_adjust=adjusted, progress=False)
-
-    if adjusted:
-        price_data = data['Close']
-    else:
-        price_data = data['Adj Close']
-
-    # Drop missing rows
-    price_data = price_data.dropna(how="all")
-
-    # Resample
-    if frequency == "monthly":
-        price_data = price_data.resample("MS").last()
-    elif frequency == "weekly":
-        price_data = price_data.resample("W-FRI").last()
-    # else keep daily
-
-    # Reshape to long format
-    price_df = price_data.reset_index().melt(id_vars="Date", var_name="Ticker", value_name="Price")
-    return price_df
 
 # ------------------------------
 # Stage 2: CPI Handling
@@ -487,20 +409,19 @@ def merge_with_cpi(asset_df, cpi_df, cpi_col="CPI"):
 # Stage 3: Asset Standardization
 # ------------------------------
 
-def standardize_asset_df(df, price_col, dividend_col=None, cpi_df=None, start_date=None, asset_label=None):
+def standardize_asset_df(
+    df,
+    price_col,
+    dividend_col=None,
+    cpi_df=None,
+    start_date=None,
+    asset_label=None,
+    source=None,
+    frequency="monthly"
+):
     """
     Standardizes an asset DataFrame for unified analysis.
-
-    Parameters:
-        df (pd.DataFrame): Original asset data.
-        price_col (str): Column with nominal price.
-        dividend_col (str or None): Column with dividends (set to 0 if None).
-        cpi_df (pd.DataFrame or None): CPI DataFrame to merge in.
-        start_date (str or None): Trim data before this date.
-        asset_label (str or None): Optional label to tag the asset (e.g. 'BTC', 'Gold').
-
-    Returns:
-        pd.DataFrame: Standardized DataFrame with ['Price', 'Dividend', 'CPI', 'Asset'].
+    Ensures output columns: ['Price', 'Dividend', 'Adj Close', 'Asset', 'Source', 'Frequency', 'CPI']
     """
     df = df.copy()
     df.index = pd.to_datetime(df.index)
@@ -514,20 +435,31 @@ def standardize_asset_df(df, price_col, dividend_col=None, cpi_df=None, start_da
     else:
         df["Dividend"] = 0.0
 
-    # Keep only the relevant columns
+    # Keep only the relevant columns before merging CPI
     df = df[["Price", "Dividend"]]
 
     # Merge CPI
     if cpi_df is not None:
         df = merge_with_cpi(df, cpi_df)
+    else:
+        df["CPI"] = None
 
     # Trim by start date
     if start_date:
         df = df[df.index >= pd.to_datetime(start_date)]
 
     # Add asset label if specified
-    if asset_label:
-        df["Asset"] = asset_label
+    df["Asset"] = asset_label if asset_label else None
+    # Add source
+    df["Source"] = source if source else None
+    # Add frequency
+    df["Frequency"] = frequency
+    # Adj Close (default to Price)
+    df["Adj Close"] = df["Price"]
+
+    # Reorder columns to match expected output
+    required_cols = ["Price", "Dividend", "Adj Close", "Asset", "Source", "Frequency", "CPI"]
+    df = df[required_cols]
 
     return df
 
@@ -712,3 +644,43 @@ def load_returns_from_folder(data_folder, return_col="Monthly Return"):
 
     rets_df = pd.concat(rets_list, axis=1, join="outer").sort_index()
     return rets_df
+
+def create_metadata(df, asset_name, source, frequency="monthly"):
+    """
+    Create metadata dictionary for a standardized asset DataFrame.
+    """
+    metadata = {
+        "asset": asset_name,
+        "source": source,
+        "frequency": frequency,
+        "columns": list(df.columns),
+        "last_update": datetime.now().strftime("%Y-%m-%d"),
+        "start_date": df.index.min().strftime("%Y-%m-%d"),
+        "end_date": df.index.max().strftime("%Y-%m-%d"),
+        "row_count": len(df)
+    }
+    return metadata
+
+def save_metadata(metadata, out_path):
+    """
+    Save metadata dictionary as a JSON file.
+    """
+    with open(out_path, "w") as f:
+        json.dump(metadata, f, indent=2)
+
+# --- Comparison test for JSON metadata files ---
+def compare_metadata_json(new_path, orig_path):
+    """
+    Compare two metadata JSON files and print differences.
+    """
+    with open(new_path) as f:
+        new_meta = json.load(f)
+    with open(orig_path) as f:
+        orig_meta = json.load(f)
+    print(f"\n=== METADATA COMPARISON: {new_path} vs {orig_path} ===")
+    for key in orig_meta.keys():
+        new_val = new_meta.get(key, 'MISSING')
+        orig_val = orig_meta[key]
+        status = '✅ MATCH' if new_val == orig_val else '❌ DIFF'
+        print(f"{key}:\n  New:  {new_val}\n  Orig: {orig_val}\n  Status: {status}\n")
+    print("=== END ===")
