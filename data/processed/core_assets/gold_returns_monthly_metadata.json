@@ -1,0 +1,33 @@
+{
+  "asset": "Gold Returns",
+  "data_type": "returns",
+  "frequency": "monthly",
+  "columns": [
+    "Price",
+    "Dividend",
+    "Adj Close",
+    "Asset",
+    "Source",
+    "Frequency",
+    "CPI",
+    "Prev Price",
+    "Monthly Return",
+    "TR Index",
+    "Nominal Wealth",
+    "Nominal Cumulative Return",
+    "CPI Normalized",
+    "Real Price",
+    "Real Dividend",
+    "Prev Real Price",
+    "Real Monthly Return",
+    "Real TR Index",
+    "Real Wealth",
+    "Real Cumulative Return",
+    "Nominal Wealth ($)",
+    "Real Wealth ($)"
+  ],
+  "last_update": "2025-07-12",
+  "start_date": "1871-01-31",
+  "end_date": "2025-05-31",
+  "row_count": 1853
+}

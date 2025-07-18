@@ -1,0 +1,18 @@
+{
+  "asset": "S&P500",
+  "source": "Shiller",
+  "frequency": "monthly",
+  "columns": [
+    "Price",
+    "Dividend",
+    "Adj Close",
+    "Asset",
+    "Source",
+    "Frequency",
+    "CPI"
+  ],
+  "last_update": "2025-07-12",
+  "start_date": "1871-01-31",
+  "end_date": "2025-07-31",
+  "row_count": 1855
+}
