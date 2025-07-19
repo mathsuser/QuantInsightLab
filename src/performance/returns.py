@@ -39,6 +39,42 @@ Date: 2025-06-04
 import pandas as pd
 import numpy as np
 
+import json
+from datetime import datetime
+
+def create_metadata(df, asset_name=None, data_type="returns", frequency="monthly"):
+    """
+    Generate metadata dictionary for a returns DataFrame.
+    Parameters:
+        df (pd.DataFrame): Returns DataFrame
+        asset_name (str): Name of the asset
+        data_type (str): Type of data (default: "returns")
+        frequency (str): Data frequency (default: "monthly")
+    Returns:
+        dict: Metadata dictionary
+    """
+    meta = {
+        "asset": asset_name if asset_name else df.get("Asset", [None])[0],
+        "data_type": data_type,
+        "frequency": frequency,
+        "columns": list(df.columns),
+        "last_update": datetime.now().strftime("%Y-%m-%d"),
+        "start_date": df.index.min().strftime("%Y-%m-%d") if pd.notnull(df.index.min()) else None,
+        "end_date": df.index.max().strftime("%Y-%m-%d") if pd.notnull(df.index.max()) else None,
+        "row_count": int(df.shape[0])
+    }
+    return meta
+
+def save_metadata(meta, filepath):
+    """
+    Save metadata dictionary to a JSON file.
+    Parameters:
+        meta (dict): Metadata dictionary
+        filepath (str): Path to save JSON file
+    """
+    with open(filepath, "w") as f:
+        json.dump(meta, f, indent=4)
+
 
 # === Stock Based Asset Returns ===
 

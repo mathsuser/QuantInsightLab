@@ -165,7 +165,7 @@ def shiller_annual_interest_rates(filename):
         'Unnamed: 4': '1Y_Nominal_Rate',
         'Unnamed: 7': '1Y_Real_Rate'})
     df = df.dropna(subset=["Year"]).copy()
-    df["Date"] = pd.to_datetime(df["Year"].astype(int), format='%Y')
+    df["Date"] = pd.to_datetime(df["Year"].astype(int), format='%Y') + pd.offsets.YearEnd(0)
     df.set_index("Date", inplace=True)
     df.drop(columns=["Year"], inplace=True)
     return df
@@ -212,7 +212,7 @@ def build_full_cash_return_series(df_shiller, df_annual_rates, df_fedfunds, spre
         pd.DataFrame: DataFrame containing the full cash return series.
     """
     df_annual = df_annual_rates.copy()
-    first_row = pd.DataFrame({"1Y_Nominal_Rate": [default_1870_rate]}, index=[pd.to_datetime('1870-01-01')])
+    first_row = pd.DataFrame({"1Y_Nominal_Rate": [default_1870_rate]}, index=[pd.to_datetime('1870-01-31')])
     df_annual = df_annual[df_annual.index <= '2011-12-31']
     df_annual = pd.concat([first_row, df_annual])
     df_annual["Cash_Annual_Rate"] = (df_annual["1Y_Nominal_Rate"] - spread).clip(lower=0.0)
@@ -220,7 +220,7 @@ def build_full_cash_return_series(df_shiller, df_annual_rates, df_fedfunds, spre
     df_monthly = df_annual.resample('ME').ffill()
     df_monthly["Cash_Monthly_Rate"] = (1 + df_monthly["Cash_Annual_Rate"] / 100) ** (1/12) - 1
 
-    df_fedfunds_post2011 = df_fedfunds[df_fedfunds.index >= '2011-12-01'].copy()
+    df_fedfunds_post2011 = df_fedfunds[df_fedfunds.index >= '2011-12-31'].copy()
     df_fedfunds_post2011["Cash_Annual_Rate"] = (df_fedfunds_post2011["FEDFUNDS"] - spread).clip(lower=0.0)
     df_fedfunds_post2011["Cash_Monthly_Rate"] = (df_fedfunds_post2011["monthly_rate"] - spread).clip(lower=0.0)
 
@@ -648,15 +648,18 @@ def load_returns_from_folder(data_folder, return_col="Monthly Return"):
 def create_metadata(df, asset_name, source, frequency="monthly"):
     """
     Create metadata dictionary for a standardized asset DataFrame.
+    Handles empty DataFrames and NaT index values gracefully.
     """
+    start_date = df.index.min()
+    end_date = df.index.max()
     metadata = {
         "asset": asset_name,
         "source": source,
         "frequency": frequency,
         "columns": list(df.columns),
         "last_update": datetime.now().strftime("%Y-%m-%d"),
-        "start_date": df.index.min().strftime("%Y-%m-%d"),
-        "end_date": df.index.max().strftime("%Y-%m-%d"),
+        "start_date": start_date.strftime("%Y-%m-%d") if pd.notnull(start_date) else None,
+        "end_date": end_date.strftime("%Y-%m-%d") if pd.notnull(end_date) else None,
         "row_count": len(df)
     }
     return metadata
