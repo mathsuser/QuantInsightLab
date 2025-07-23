@@ -29,12 +29,17 @@ All asset DataFrames should follow this schema:
 
 ---
 
+
+
+
 ## File Naming Convention
 
- - `{asset}_{frequency}.pkl` for single assets (e.g., `sp500_monthly.pkl`)
- - `{group}_{frequency}.pkl` for asset groups (e.g., `us_equities_daily.pkl`, `xlk_monthly.pkl`, `index_etfs_monthly.pkl`).
-   - Each file contains a DataFrame with columns for each ticker: `{ticker}_Price`, `{ticker}_Dividend`, `{ticker}_AdjClose`, etc.
-   - Avoid saving individual files for each ticker; aggregate all tickers in a group into one DataFrame per frequency.
+- `{asset}_{frequency}_returns.pkl` for single asset returns (e.g., `sp500_monthly_returns.pkl`, `btc_daily_returns.pkl`)
+- `{group}_{frequency}_returns.pkl` for group returns (e.g., `us_equities_daily_returns.pkl`)
+- `{asset}_{frequency}_returns_metadata.json` for single asset metadata (e.g., `sp500_monthly_returns_metadata.json`)
+- `{group}_{frequency}_returns_metadata.json` for group metadata (e.g., `us_equities_daily_returns_metadata.json`)
+- For price and other data, use `{asset}_{frequency}.pkl` or `{group}_{frequency}.pkl` as before
+- Avoid saving individual files for each ticker; aggregate all tickers in a group into one DataFrame per frequency.
 
 ---
 
@@ -53,17 +58,35 @@ data/
 
 ---
 
-## Metadata File Example (`{asset}_{frequency}_metadata.json`)
+
+## Metadata File Example (`{asset}_returns_metadata.json` or `{group}_returns_metadata.json`)
+
+All metadata files must be created using the shared `create_metadata` and `save_metadata` utilities from `src/shared/data_loader.py`.
 
 ```json
 {
   "asset": "S&P500",
   "source": "Shiller",
   "frequency": "monthly",
-  "columns": ["Date", "Price", "Dividend", "CPI"],
-  "last_update": "2025-07-12"
+  "columns": ["Price", "Dividend", "CPI"],
+  "last_update": "2025-07-23",
+  "start_date": "2025-01-31",
+  "end_date": "2025-07-31",
+  "row_count": 7
 }
 ```
+
+### Metadata Keys
+| Key         | Type      | Description                                                      |
+|-------------|-----------|------------------------------------------------------------------|
+| asset       | str       | Asset name, ticker, or group label                               |
+| source      | str       | Data source (e.g., 'Shiller', 'Yahoo', etc.)                     |
+| frequency   | str       | Data frequency ('daily', 'monthly', etc.)                        |
+| columns     | list      | List of columns in the DataFrame                                 |
+| last_update | str (date)| Date the metadata was generated (YYYY-MM-DD)                     |
+| start_date  | str (date)| First date in the DataFrame (YYYY-MM-DD)                         |
+| end_date    | str (date)| Last date in the DataFrame (YYYY-MM-DD)                          |
+| row_count   | int       | Number of rows in the DataFrame                                  |
 
 ---
 
@@ -76,36 +99,50 @@ data/
 
 ---
 
-## Example DataFrame (Single Asset, Monthly)
+
+## Example DataFrame (Single Asset, Monthly Returns)
+
+| Date       | Return  |
+|------------|---------|
+| 2025-06-30 | 0.0123  |
+| 2025-07-31 | 0.0087  |
+
+## Example DataFrame (Multi-Ticker, Monthly Returns)
+
+| Date       | BTC     | AAPL    | SP500   |
+|------------|---------|---------|---------|
+| 2025-06-30 | 0.0456  | 0.0123  | 0.0087  |
+| 2025-07-31 | 0.0231  | 0.0098  | 0.0075  |
+
+## Example DataFrame (Single Asset, Monthly Price)
 
 | Date       | Asset  | Source  | Frequency | Price   | Dividend | CPI    |
 |------------|--------|---------|-----------|---------|----------|--------|
 | 2025-06-30 | S&P500 | Shiller | monthly   | 4500.12 | 15.23    | 305.12 |
 | 2025-07-31 | S&P500 | Shiller | monthly   | 4550.34 | 15.45    | 306.01 |
 
----
-
-## Example DataFrame (Multi-Ticker, Daily)
+## Example DataFrame (Multi-Ticker, Daily Price)
 
 | Date       | AAPL_Price | AAPL_Dividend | MSFT_Price | MSFT_Dividend | ... |
 |------------|------------|---------------|------------|---------------|-----|
 | 2025-07-10 | 195.23     | 0.22          | 345.12     | 0.34          | ... |
 | 2025-07-11 | 196.01     | 0.00          | 346.05     | 0.00          | ... |
 
-Example: `us_equities_daily.pkl` contains all tickers in the US equities universe.
+Example: `us_equities_daily_returns.pkl` contains all tickers in the US equities universe.
 
-| Date       | AAPL_Price | AAPL_Dividend | MSFT_Price | MSFT_Dividend | GOOGL_Price | ... |
-|------------|------------|---------------|------------|---------------|-------------|-----|
-| 2025-07-10 | 195.23     | 0.22          | 345.12     | 0.34          | 132.45      | ... |
-| 2025-07-11 | 196.01     | 0.00          | 346.05     | 0.00          | 133.10      | ... |
+| Date       | AAPL     | MSFT    | GOOGL   | ... |
+|------------|---------|---------|---------|-----|
+| 2025-07-10 | 0.0123  | 0.0087  | 0.0091  | ... |
+| 2025-07-11 | 0.0115  | 0.0079  | 0.0088  | ... |
 
----
+
 
 ## Usage Notes
 
 - All modules and scripts should read and write DataFrames in this format.
+- All metadata files must be created using the shared `create_metadata` and `save_metadata` utilities from `src/shared/data_loader.py`.
 - When adding new assets, update the asset map and ensure compliance with this schema.
-- Use metadata files for tracking updates and sources.
+- Use metadata files for tracking updates, sources, and data coverage.
 
 ---
 

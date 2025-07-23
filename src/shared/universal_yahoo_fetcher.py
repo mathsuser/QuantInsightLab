@@ -61,7 +61,7 @@ class UniversalYahooFetcher:
         frequency: str = "monthly",
         data_types: List[str] = ["close", "adj_close", "dividends"],
         use_fallback: bool = True,
-        save_fallback: bool = True,
+        save_fallback: bool = False,
         ticker_mapping_data: dict = None  # For enhanced metadata
     ) -> pd.DataFrame:
         """
