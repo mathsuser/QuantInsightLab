@@ -77,7 +77,7 @@ def _compute_returns_legacy(price_df, method='arithmetic', use_adjusted=True, in
         if len(date_diffs) == 0:
             return None
         mode_diff = date_diffs.mode()[0]
-        print(f"Inferred frequency mode difference: {mode_diff}")
+        #print(f"Inferred frequency mode difference: {mode_diff}")
         if mode_diff == 1:
             return 'D'
         elif 6 <= mode_diff <= 8:
