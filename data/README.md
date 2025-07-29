@@ -4,98 +4,139 @@
 This directory stores all datasets used in the project. It is organized to separate raw, processed, and output data for systematic quantitative analysis.
 
 ## 📂 Structure
+
 ```
 data/
 ├── raw/                    # Unmodified source data files
-│   ├── core_assets/       # Fundamental assets for basic calculations
-│   ├── equities_fundamentals/ # Corporate financial metrics
-│   ├── fallback_cache/    # Cached market data with metadata
-│   └── ...               # Other raw datasets
-├── processed/             # Cleaned and transformed datasets
-│   ├── core_assets/      # Processed fundamental data ready for analysis
-│   └── ...              # Other processed datasets
-└── outputs/              # Generated outputs from analyses
-    └── figures/          # Charts and visualizations
+│   ├── asset_ticker_map.csv
+│   ├── asset_universe.json
+│   ├── core_assets/
+│   ├── equities_fundamentals/
+│   ├── fallback_cache/
+│   ├── fama_french_5f_daily.csv
+│   ├── fama_french_5f_daily.pkl
+│   ├── fama_french_5f_monthly.csv
+│   ├── fama_french_5f_monthly.pkl
+│   └── us_equities_tickers_20250710/
+├── processed/              # Cleaned and transformed datasets
+│   ├── ai_sector_fundamentals.csv
+│   ├── core_assets/
+│   ├── Index_ETFs/
+│   ├── us_equities/
+│   ├── us_equities_returns/
+│   └── us_equities_tickers_20250710/
+└── outputs/                # Generated outputs from analyses
+    └── figures/
 ```
 
-## 📊 Data Sources Documentation
 
-### Core Assets (`raw/core_assets/`)
-Foundation data for returns calculation, inflation adjustment, and mean variance optimization:
+## 📊 Data Sources Documentation & Replication References
 
-#### **Gold Data**
-- **File**: `gold_data_202506_monthly.csv`
-- **Source**: [World Bank Commodity Markets](https://www.worldbank.org/en/research/commodity-markets)
-- **Description**: Monthly gold price data for inflation hedging analysis
-- **Coverage**: Historical to June 2025
 
-#### **Fama-French Factors**
-- **Files**: `fama_french_5f_daily.csv`, `fama_french_5f_daily.pkl`, `fama_french_5f_monthly.csv`, `fama_french_5f_monthly.pkl`
-- **Source**: [Kenneth French Data Library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html) (manually downloaded)
-- **Description**: 5-factor model data for equity risk analysis
-- **Coverage**: Current, updated periodically
 
-#### **Bitcoin Data**
-- **File**: `btc_monthly_colab.pkl`
-- **Source**: Yahoo Finance (fetched via Google Colab due to local API rate limits)
-- **Description**: Monthly Bitcoin price data for alternative asset analysis
-- **Coverage**: Historical to present
+## Raw Data (`raw/`)
 
-#### **Shiller Dataset**
-- **File**: `shiller_data.xls`
-- **Source**: [Robert Shiller's Data](http://www.econ.yale.edu/~shiller/data.htm)
-- **Description**: Comprehensive US market data including S&P 500, 10-year Treasury yields, CPI
-- **Coverage**: Historical to July 2025
-- **Contains**: Stock prices, earnings, dividends, bond yields, inflation data
+This section documents the main raw data repositories, their sources (with links), coverage, and the files they contain.
 
-#### **US Treasury Yields**
-- **File**: `us_treasury_yields_daily.xlsx`
-- **Source**: Kaggle (original source: FRED - Federal Reserve Economic Data)
-- **Description**: Daily treasury yield curve data across multiple maturities
-- **Coverage**: Current, comprehensive yield curve
+### asset_ticker_map.csv
+- **Description:** Mapping of asset classes to tickers and names for core assets and ETFs.
+- **Source:** Manually curated.
+- **Coverage:** Major asset classes (US, international, bonds, commodities, cash).
+- **Files:** `asset_ticker_map.csv`
 
-#### **US Economic Data**
-- **File**: `US_data_yearly.xlsx`
-- **Description**: Annual US economic indicators and metrics
-- **Status**: Part of core economic analysis dataset
+### asset_universe.json
+- **Description:** Hierarchical mapping of all assets and tickers used in systematic analysis, including metadata.
+- **Source:** Manually curated and updated as new assets are added.
+- **Coverage:** All asset classes in the project.
+- **Files:** `asset_universe.json`
 
-### Equity Data (`raw/`)
+### core_assets/
+- **Description:** Foundation data for returns calculation, inflation adjustment, and mean-variance optimization.
+- **Files:**
+  - `gold_data_202506_monthly.csv`: Monthly gold price data.  
+    - **Source:** [World Bank Commodity Markets](https://www.worldbank.org/en/research/commodity-markets)  
+    - **Coverage:** Historical to June 2025.
+  - `BTC-USD_*`: Bitcoin price data (Yahoo Finance, fetched via Colab), daily/weekly/monthly, coverage: historical to present.
+  - `shiller_data.xls`: US market data.  
+    - **Source:** [Robert Shiller's Data](http://www.econ.yale.edu/~shiller/data.htm)  
+    - **Coverage:** Historical to July 2025.
+  - `us_treasury_yields_daily.xlsx`: Daily US Treasury yield curve (Kaggle/FRED), coverage: current.
+  - `US_data_yearly.xlsx`: Annual US economic indicators.  
+    - **Source:** [Robert Shiller's Data](http://www.econ.yale.edu/~shiller/data.htm)  
+    - **Coverage:** Historical to present.
 
-#### **Sector ETF Holdings**
-- **Directory**: `us_equities_tickers_20250710/`
-- **Files**: Ticker lists for 12 sector ETFs (XLB, XLC, XLE, XLF, XLI, XLK, XLP, XLRE, XLSR, XLU, XLV, XLY)
-- **Description**: Current holdings of major sector ETFs for sector analysis
-- **Date**: July 10, 2025
+### equities_fundamentals/
+- **Description:** Corporate financial metrics by ticker, for US equities.
+- **Files:** 
+  - `CapEx_metrics.csv`, `Cash_metrics.csv`, `Debt_metrics.csv`, `EBIT_metrics.csv`, `NetIncome_metrics.csv`, `Revenue_metrics.csv`, `TotalAssets_metrics.csv`, `TotalEquity_metrics.csv`
+- **Source:** Internal processing scripts (ongoing updates).
+- **Coverage:** US equities, updated as scripts are rebuilt.
 
-#### **Corporate Fundamentals**
-- **Directory**: `equities_fundamentals/`
-- **Files**: `CapEx_metrics.csv`, `Cash_metrics.csv`, `Debt_metrics.csv`, `EBIT_metrics.csv`, `NetIncome_metrics.csv`, `Revenue_metrics.csv`, `TotalAssets_metrics.csv`, `TotalEquity_metrics.csv`
-- **Description**: Corporate financial metrics by ticker
-- **Status**: Ongoing updates as scripts are rebuilt
+### fallback_cache/
+- **Description:** Optimized storage for frequently accessed market data, with metadata for each ticker and frequency.
+- **Files:** 
+  - `[TICKER]_[frequency]_cache.pkl` and `[TICKER]_[frequency]_cache_metadata.json` for each asset and frequency (daily, weekly, monthly).
+  - `_cache_master_index.json`: Index of cached files.
+- **Source:** Generated by universal fetcher scripts.
+- **Coverage:** Extensive US equity and ETF data, updated as needed.
+- **Version Control:** Not tracked in git.
 
-#### **Asset Universe**
-- **File**: `asset_universe.json`
-- **Description**: Comprehensive mapping of tickers for systematic analysis
-- **Status**: Ongoing updates
+### fama_french_5f_daily.csv / fama_french_5f_monthly.csv
+- **Description:** Fama-French 5-factor model data for equity risk analysis.
+- **Files:** 
+  - `fama_french_5f_daily.csv`, `fama_french_5f_daily.pkl`
+  - `fama_french_5f_monthly.csv`, `fama_french_5f_monthly.pkl`
+- **Source:** [Kenneth French Data Library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html)
+- **Coverage:** 1963 to present, updated periodically.
 
-### Cache System (`raw/fallback_cache/`)
-- **Purpose**: Optimized storage for frequently accessed market data
-- **Structure**: Individual ticker files with daily/weekly/monthly frequencies
-- **Metadata**: JSON files tracking data sources and update timestamps
-- **Coverage**: Extensive US equity and ETF data
+### us_equities_tickers_20250710/
+- **Description:** Ticker lists for 12 sector ETFs (XLB, XLC, XLE, XLF, XLI, XLK, XLP, XLRE, XLSR, XLU, XLV, XLY).
+- **Files:** `20250710_XLB.xlsx`, `20250710_XLC.xlsx`, ..., `20250710_XLY.xlsx`
+- **Source:** Downloaded from ETF providers.
+- **Coverage:** As of July 10, 2025.
 
-### Processed Data (`processed/`)
 
-#### **Core Assets**
-- **Directory**: `core_assets/`
-- **Content**: Cleaned, standardized versions of core raw data
-- **Features**: Consistent formats, calculated returns series, metadata tracking
-- **Purpose**: Ready-to-use data for quantitative analysis
 
-#### **Returns Data**
-- **Files**: Various `*_returns.pkl` files
-- **Description**: Calculated return series (nominal and real) for asset classes
-- **Frequency**: Multiple time frequencies available
+
+## Processed Data (`processed/`)
+
+This section documents the main processed data repositories, their content, and typical generation scripts. All processed data can be regenerated from raw data using the appropriate scripts in the `scripts/` directory.
+
+### ai_sector_fundamentals.csv
+- **Description:** Cleaned and aggregated AI sector financial metrics (ROIC, margins, leverage, etc.) by quarter.
+- **Source Script:** Generated by `scripts/sector_metrics.py`.
+- **Coverage:** 2004Q4 to present.
+
+### core_assets/
+- **Description:** Cleaned, standardized versions of core raw data for major asset classes.
+- **Files:** 
+  - `*_monthly.pkl`, `*_returns_monthly.pkl`, and corresponding `*_metadata.json` for assets such as BTC, gold, cash, S&P 500, and US Treasuries.
+- **Source Script:** Typically generated by scripts such as `prepare_core_assets.py`.
+- **Features:** Consistent formats, calculated returns series, and metadata tracking.
+
+### Index_ETFs/
+- **Description:** Processed returns and metadata for index ETFs.
+- **Files:** 
+  - `Index_ETFs_returns_YYYYMMDD/` containing `index_etf_universe_[frequency]_returns.pkl` and `index_etf_universe_[frequency]_metadata.json`.
+- **Source Script:** Generated by scripts such as `fetch_index_etf_asset_universe.py`.
+
+### us_equities/
+- **Description:** Processed price and return data for US equities, organized by sector (e.g., XLE).
+- **Files:** 
+  - For each ticker: `[TICKER].pkl` (returns), `[TICKER]_prices.pkl` (prices).
+- **Note:** The `XLE` subdirectory is scheduled for decommissioning and will be removed in future updates.
+
+### us_equities_returns/
+- **Description:** Sector-level returns for US equities.
+- **Files:** 
+  - Dated subdirectories (e.g., `us_equities_returns_20250724/`) containing `[SECTOR]_monthly_returns.pkl` and `[SECTOR]_monthly_metadata.json` for each sector ETF.
+- **Source Script:** Generated by `scripts/fetch_asset_class_data.py`.
+
+### us_equities_tickers_20250710/
+- **Description:** Processed ticker lists for sector ETFs as of July 10, 2025.
+- **Files:** 
+  - `20250710_[SECTOR]_tickers.txt` for each sector.
+- **Source Script:** Generated by scripts such as `fetch_ssga_holdings.py`.
 
 ## 🔄 Data Update Status
 
@@ -105,15 +146,14 @@ Foundation data for returns calculation, inflation adjustment, and mean variance
 | Fama-French | 🟢 Current | Manually updated from source |
 | Equity Fundamentals | 🟡 Ongoing | Updates as processing scripts are rebuilt |
 | Sector Data | 🟢 Current | ETF holdings as of July 2025 |
-| Cache System | ⚠️ Maintenance | Post-reset script updates in progress |
 
 ## ⚠️ Important Notes
 
 - **Raw data preservation**: Original source data maintained in raw/ directory
 - **Reproducibility**: All processed data can be regenerated from raw inputs
-- **Version control**: Large data files may be excluded from git tracking
+- **Version control**: Large data files may be excluded from git tracking (the `raw/fallback_cache` rep for instance contans daily prices for us securtities that serve as inputs when Yahoo API does not function)
 - **Documentation**: Sources and methodology documented for transparency
-- **Script dependencies**: Some processing workflows being rebuilt post-reset
+- **Data freshness**: Periodically re-run processing scripts to ensure all processed data remains up to date with the latest raw data and sources.
 
 ## 🎯 Usage Guidelines
 
