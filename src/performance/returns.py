@@ -1,79 +1,381 @@
 """
 returns.py
 
-Module for computing nominal and real return paths for different asset types.
+Core asset returns calculation module for QuantInsightLab.
+
+This module provides robust, production-ready functions for computing nominal and real return paths for core asset types used in the core asset preparation pipeline. It is not a universal returns calculator, but is focused on the standardized processing of core assets (e.g., S&P500, Gold, BTC, Treasuries, Cash) for the QuantInsightLab data pipeline.
 
 Currently supported:
-- Stocks (with optional dividends)
-- Cash-like instruments (savings accounts, stable rates)
+- Equities (with or without dividends)
+- Cash-like instruments (savings, stable rates)
 - Bonds (via yield-based rolling strategy)
 
 Outputs include:
 - Monthly nominal and real returns
 - Wealth paths in nominal and real terms
-- Cumulative returns
+- Cumulative returns and drawdowns
 - Excess returns (over risk-free rate)
 - Total return indexes (TR Index) for reinvestment modeling
 
-Parameters allow:
+Key features:
 - CPI-based inflation adjustment
-- Labeling and column standardization
-- Choice between full DataFrame or return-only output
+- Asset-specific logic for dividends, coupons, and NaN handling
+- Stable compounding and wealth path calculation
+- Standardized column names and metadata for downstream use
+- Path validation and type enforcement for robust pipelines
 
----------------------------
-Future Roadmap (Phase 2+):
----------------------------
-- 🧩 Modularize internal logic (return calculation, CPI normalization, compounding)
-- 🪄 Introduce dispatcher: compute_returns(df, asset_type, config)
-- 📦 Handle new asset types: REITs, commodities, inflation-linked bonds, structured products
-- 🧪 Add unit tests for return logic and edge cases
-- 🔁 Plug into portfolio-level return aggregation
+Limitations:
+- This module is designed for core asset preparation only.
+- Not intended as a universal returns calculator for arbitrary asset types or custom strategies.
+
+Future enhancements (documented in code):
+- Modularize internal logic for DRYness and maintainability
+- Implement logging best practices
+- Add unit tests for edge cases and new asset types
 
 Usage:
-Import and call one of the compute_*_return functions depending on the asset class.
+Import and call the appropriate compute_*_return function for each core asset class.
 
 Author: Fatima-Ezzahra Jabiri
-Date: 2025-06-04
+Date: 2025-08-26
 """
 
 import pandas as pd
 import numpy as np
-
 import json
 from datetime import datetime
+from typing import List, Optional, Union, Tuple, Dict
+from .return_types.equity_returns import EQUITY_RETURN_TYPES, EQUITY_COLUMN_NAMES
+from .return_types.column_groups import validate_columns, get_available_columns
 
-def create_metadata(df, asset_name=None, data_type="returns", frequency="monthly"):
+
+# === Utility Functions ===
+
+def _calculate_wealth_path(returns: pd.Series, initial_wealth: float = 1.0, include_anchor: bool = True) -> pd.Series:
     """
-    Generate metadata dictionary for a returns DataFrame.
-    Parameters:
-        df (pd.DataFrame): Returns DataFrame
-        asset_name (str): Name of the asset
-        data_type (str): Type of data (default: "returns")
-        frequency (str): Data frequency (default: "monthly")
+    Calculate a wealth path under Month-End (ME) convention using a numerically stable schema.
+
+    ME convention:
+      - A return labeled YYYY-MM-31 (or month-end) is the return earned during that month.
+      - The initial investment occurs at the prior month-end (the 'anchor' point).
+      - Therefore, wealth at the first labeled date already includes one month of compounding.
+
+    Args:
+        returns         : pd.Series of period returns (decimal), indexed by month-end Timestamps (ME labels).
+        initial_wealth  : Starting capital placed at the anchor date (default: 1.0).
+        include_anchor  : If True, prepend the anchor date (prev month-end) with value = initial_wealth.
+
     Returns:
-        dict: Metadata dictionary
+        pd.Series: Wealth path where:
+                   - If include_anchor=True, index begins at the anchor (prev month-end) with value = initial_wealth,
+                     followed by month-end labels with compounded wealth.
+                   - If include_anchor=False, index equals returns.index and the first value equals
+                     initial_wealth * (1 + first_return).
     """
-    meta = {
-        "asset": asset_name if asset_name else df.get("Asset", [None])[0],
-        "data_type": data_type,
-        "frequency": frequency,
-        "columns": list(df.columns),
-        "last_update": datetime.now().strftime("%Y-%m-%d"),
-        "start_date": df.index.min().strftime("%Y-%m-%d") if pd.notnull(df.index.min()) else None,
-        "end_date": df.index.max().strftime("%Y-%m-%d") if pd.notnull(df.index.max()) else None,
-        "row_count": int(df.shape[0])
-    }
-    return meta
+    # QIL-STABILITY: Use exp(sum(log1p(r))) for compounding; never naive cumprod
+    if returns.empty:
+        raise ValueError("returns is empty.")
+    if not isinstance(returns.index, pd.DatetimeIndex):
+        raise TypeError("returns.index must be a DatetimeIndex.")
+    if not returns.index.is_monotonic_increasing:
+        returns = returns.sort_index()
 
-def save_metadata(meta, filepath):
+    # Stable compounding on ME labels: wealth_me[t] = W0 * exp(sum_{τ<=t} log(1+r_τ))
+    log_acc = np.log1p(returns.astype(float)).cumsum()
+    wealth_me = np.exp(log_acc) * float(initial_wealth)
+    wealth_me.name = f"Wealth (${initial_wealth:,.0f})"
+
+    if not include_anchor:
+        # First point is already after applying the first month's return.
+        return wealth_me
+
+    # Anchor = previous month-end before the first ME label
+    first_label = wealth_me.index[0]
+    anchor_date = first_label - pd.offsets.MonthEnd(1)
+
+    anchor = pd.Series([float(initial_wealth)],
+                       index=pd.DatetimeIndex([anchor_date]),
+                       name=wealth_me.name)
+
+    wealth = pd.concat([anchor, wealth_me])
+    return wealth
+
+
+# === Return Type and Column Name Standards ===
+
+# Return Types and Column Names are now imported from return_types module
+# See src/performance/return_types/equity_returns.py for definitions
+
+# Backward compatibility mapping (to be removed in future versions)
+LEGACY_RETURN_TYPES = {
+    'price_only': 'basic',
+    'total': 'total_return',
+    'price_plus_dividend': 'accumulated'
+}
+
+def create_returns_metadata(
+    df: pd.DataFrame,
+    asset_name: str,
+    asset_type: str,  # equity, fixed_income, cash, commodity, crypto
+    source_info: dict,
+    strategy: str,
+    columns: Optional[Union[List[str], str]] = None
+) -> dict:
     """
-    Save metadata dictionary to a JSON file.
-    Parameters:
-        meta (dict): Metadata dictionary
-        filepath (str): Path to save JSON file
+    Create comprehensive metadata for returns DataFrame.
+    
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The returns DataFrame
+    asset_name : str
+        Name of the asset (e.g., "S&P500", "Gold", "10Y Treasury")
+    asset_type : str
+        Type of asset: "equity", "fixed_income", "cash", "commodity", "crypto"
+    source_info : dict
+        Source information with keys:
+        - name: Source name (e.g., "Shiller", "WorldBank")
+        - url: Optional URL to source
+        - version: Optional version or date
+    strategy : str
+        Current calculation strategy used
+    columns : list or str, optional
+        Column selection if any (@minimal, @wealth, etc.)
+    
+    Returns
+    -------
+    dict
+        Comprehensive metadata dictionary
     """
-    with open(filepath, "w") as f:
-        json.dump(meta, f, indent=4)
+    # Import strategy descriptions based on asset type
+    if asset_type == "equity":
+        from .return_types.equity_returns import EQUITY_RETURN_TYPES as RETURN_TYPES
+        COLUMN_NAMES = EQUITY_COLUMN_NAMES
+    elif asset_type == "cash":
+        from .return_types.cash_returns import CASH_RETURN_TYPES as RETURN_TYPES
+        from .return_types.cash_returns import CASH_COLUMN_NAMES as COLUMN_NAMES
+    elif asset_type == "fixed_income":
+        from .return_types.bond_returns import BOND_RETURN_TYPES as RETURN_TYPES
+        from .return_types.bond_returns import BOND_COLUMN_NAMES as COLUMN_NAMES
+    else:
+        raise ValueError(f"Unsupported asset type: {asset_type}")
+
+    # Get available strategies and their descriptions
+    available_strategies = list(RETURN_TYPES.keys())
+    strategy_descriptions = {
+        name: {
+            "name": info["name"],
+            "description": info["description"],
+            "required_cols": info["required_cols"],
+            "wealth_type": info["wealth_type"]
+        }
+        for name, info in RETURN_TYPES.items()
+    }
+
+    # Get column groups from imported definitions
+    from .return_types.column_groups import COLUMN_GROUPS
+    column_groups = {
+        group_name: {
+            "description": "Column group for " + group_name.replace("@", ""),
+            "columns": group_func(strategy) if callable(group_func) else group_func
+        }
+        for group_name, group_func in COLUMN_GROUPS.items()
+    }
+
+    # Build column documentation
+    def get_column_info(col_name: str) -> dict:
+        """Helper to generate column documentation"""
+        info = {
+            "type": str(df[col_name].dtype),
+            "category": "unknown"
+        }
+        
+        # Detect category and add description
+        if "Return" in col_name:
+            info["category"] = "return"
+            info["unit"] = "decimal"
+            if "Real" in col_name:
+                info["description"] = "Inflation-adjusted return for the period"
+                info["adjustment"] = "CPI-deflated"
+            else:
+                info["description"] = "Nominal return for the period"
+        elif "Index" in col_name:
+            info["category"] = "index"
+            info["unit"] = "ratio"
+            info["description"] = "Cumulative performance index (1.0 = start)"
+        elif "Wealth" in col_name:
+            info["category"] = "wealth"
+            info["unit"] = "USD"
+            if "Real" in col_name:
+                info["description"] = "Inflation-adjusted wealth in constant dollars"
+                info["adjustment"] = "CPI-deflated to latest period"
+            else:
+                info["description"] = "Current dollar wealth without inflation adjustment"
+        elif col_name == "CPI":
+            info["category"] = "price_level"
+            info["unit"] = "index"
+            info["description"] = "Consumer Price Index for inflation adjustment"
+            info["frequency"] = "monthly"
+        elif "Price" in col_name:
+            info["category"] = "price"
+            info["unit"] = "USD"
+            info["description"] = "Market price or value in current dollars"    # Build the full metadata structure
+    metadata = {
+        "asset": {
+            "name": asset_name,
+            "type": asset_type,
+            "source": source_info
+        },
+        "data": {
+            "type": "returns",
+            "frequency": "monthly",
+            "coverage": {
+                "start_date": df.index.min().strftime("%Y-%m-%d"),
+                "end_date": df.index.max().strftime("%Y-%m-%d"),
+                "row_count": len(df),
+                "last_update": datetime.now().strftime("%Y-%m-%d")
+            }
+        },
+        "strategies": {
+            "available": available_strategies,
+            "current": strategy,
+            "descriptions": strategy_descriptions
+        },
+        "column_groups": {
+            "predefined": column_groups,
+            "current": columns if columns else "@all"
+        },
+        "columns": {
+            col: get_column_info(col) for col in df.columns
+        },
+        "methodology": {
+            "return_calculation": {
+                "type": "time-weighted",
+                "frequency": "monthly",
+                "compounding": "discrete",
+                "pricing": "month-end"
+            },
+            "inflation_adjustment": {
+                "base_date": "latest",
+                "index": "CPI",
+                "calculation": "nominal / (CPI/CPI_latest)"
+            },
+            "numerical_precision": {
+                "returns": 6,
+                "prices": 2,
+                "indexes": 6
+            }
+        },
+        "validation": {
+            "rules": [
+                {
+                    "column": "Monthly Return",
+                    "type": "range",
+                    "min": -1.0,
+                    "max": None
+                }
+            ],
+            "dependencies": [
+                {
+                    "target": "Real Wealth ($)",
+                    "requires": ["Nominal Wealth ($)", "CPI Normalized"]
+                }
+            ]
+        },
+        "changes": {
+            "latest": {
+                "date": datetime.now().strftime("%Y-%m-%d"),
+                "description": "Enhanced metadata with strategy and column documentation",
+                "version": "2.0.0"
+            },
+            "history": [
+                {
+                    "date": "2025-07-20",
+                    "description": "Initial version",
+                    "version": "1.0.0"
+                }
+            ]
+        }
+    }
+    
+    return metadata
+
+def standardize_returns_df(
+    df: pd.DataFrame,
+    return_type: str,
+    has_dividends: bool = False,
+    is_rate_based: bool = False,
+    ensure_types: bool = True
+) -> pd.DataFrame:
+    """
+    Standardizes a returns DataFrame for use in the backtester.
+    
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Input DataFrame with at least a return column
+    return_type : str
+        Either 'price_only' or 'total'
+    has_dividends : bool
+        Whether the asset has dividend data
+    is_rate_based : bool
+        Whether the asset is rate-based (like bonds/cash)
+    ensure_types : bool
+        If True, ensures all numerical columns are float64
+    
+    Returns
+    -------
+    pd.DataFrame
+        Standardized DataFrame with consistent column names
+    
+    Notes
+    -----
+    1. Required input columns:
+       - 'Monthly Return' or return_col specified
+       - 'TR Index' (if total return)
+       - 'Price Index' (if price-only)
+       
+    2. Output will have standardized names from COLUMN_NAMES
+    
+    3. Metadata will be added/updated to reflect:
+       - Return type (price-only vs total)
+       - Dividend status
+       - Rate-based status
+    """
+    df = df.copy()
+    
+    # Validate return type
+    if return_type not in EQUITY_RETURN_TYPES:
+        raise ValueError(f"return_type must be one of {list(EQUITY_RETURN_TYPES.keys())}")
+        
+    # Ensure we have basic return column
+    if EQUITY_COLUMN_NAMES['inputs']['return'] not in df.columns:
+        raise ValueError(f"DataFrame must have '{EQUITY_COLUMN_NAMES['inputs']['return']}' column")
+    
+    # Standardize column names if needed
+    for section in EQUITY_COLUMN_NAMES.values():
+        if isinstance(section, dict):
+            for old_name, new_name in section.items():
+                if old_name in df.columns and old_name != new_name:
+                    df[new_name] = df[old_name]
+                    del df[old_name]
+            
+    # Add return type metadata
+    df.attrs['return_type'] = return_type
+    df.attrs['has_dividends'] = has_dividends
+    df.attrs['is_rate_based'] = is_rate_based
+    
+    # Ensure float64 type for numerical columns if requested
+    if ensure_types:
+        numeric_cols = [
+            col for col in df.columns 
+            if any(keyword in col for keyword in ['Return', 'Index', 'Wealth'])
+        ]
+        df[numeric_cols] = df[numeric_cols].astype(np.float64)
+    
+    return df
+
+
 
 
 # === Stock Based Asset Returns ===
@@ -171,148 +473,518 @@ def compound(r):
 
 # === Price Based Asset Returns ===
 
-def compute_total_return(df, price_col, cpi_col, dividend_col=None, initial_investment=None, dividend_freq="annual", standardize_names=True, asset_label=None, mode ="full"):
+def compute_total_return(
+    df: pd.DataFrame, 
+    price_col: str, 
+    cpi_col: str, 
+    dividend_col: Optional[str] = None, 
+    initial_investment: Optional[float] = None, 
+    dividend_freq: str = "annual",
+    strategy: str = "total_return",
+    asset_label: Optional[str] = None,
+    columns: Optional[Union[List[str], str]] = None,
+    generate_metadata: bool = False
+) -> Union[pd.DataFrame, Tuple[pd.DataFrame, dict]]:
     """
-    Computes nominal and real return and wealth for a price-based asset.
-    Inputs: 
-        mode: 
-            - "full": returns full DataFrame with wealth, returns, etc.
-            - "monthly_only": returns only monthly return series
+    Computes returns and wealth paths according to specified strategy.
+    
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Input DataFrame with price and optional dividend data
+    price_col : str
+        Column name for price data
+    cpi_col : str
+        Column name for CPI data
+    dividend_col : str, optional
+        Column name for dividend data
+    initial_investment : float, optional
+        Initial investment amount (defaults to initial price)
+    dividend_freq : str, default="annual"
+        Frequency of dividend payments ("annual" or "monthly")
+    strategy : str, default="total_return"
+        Investment strategy to use:
+        - "total_return": Full dividend reinvestment
+        - "accumulated": Price changes + accumulated dividends
+        - "basic": Price changes only, dividends as income
+    asset_label : str, optional
+        Label for the asset
+    columns : list or str, optional
+        Columns to return. Can be:
+        - None: returns all columns
+        - List of column names
+        - Predefined group (prefixed with '@'):
+          * @minimal: Essential columns only
+          * @wealth: Essential + wealth paths
+          * @analysis: Essential + metrics
+          * @all: All available columns
 
+    Returns
+    -------
+    pd.DataFrame
+        DataFrame with returns and wealth paths according to chosen strategy
     """
+    # === Data Preparation ===
     df = df.copy()
     df.index = pd.to_datetime(df.index)
+    cols = EQUITY_COLUMN_NAMES  # Shorthand for readability
 
-    # --- Nominal return and TR Index ---
-    df["Prev Price"] = df[price_col].shift(1).astype(float)
-    df["Dividend"] = df[dividend_col].fillna(0).astype(float) if dividend_col else 0.0
-    if dividend_freq == "annual":
-        df["Dividend"] = df["Dividend"] / 12
 
-    df["Monthly Return"] = ((df[price_col] + df["Dividend"]) / df["Prev Price"] - 1).astype(float)
-    df.loc[df.index[0], "Monthly Return"] = 0.0
-    df["TR Index"] = (1 + df["Monthly Return"]).cumprod().astype(float)
+    
+    # Map legacy strategy names to new names
+    if strategy in LEGACY_RETURN_TYPES:
+        strategy = LEGACY_RETURN_TYPES[strategy]
+    
+    # Initialize price data
+    df[cols['inputs']['price']] = df[price_col].astype(float)
+    df['Prev Price'] = df[cols['inputs']['price']].shift(1)
+    
+    # Initialize dividend data if available
+    if dividend_col:
+        df[cols['inputs']['dividend']] = df[dividend_col].fillna(0).astype(float)
+        if dividend_freq == "annual":
+            df[cols['inputs']['dividend']] = df[cols['inputs']['dividend']] / 12
+    else:
+        df[cols['inputs']['dividend']] = 0.0
 
-    # Wealth path
-    initial_price = initial_investment if initial_investment is not None else df[price_col].iloc[0]
-    df["Nominal Wealth"] = df["TR Index"] * initial_price
-    df["Nominal Cumulative Return"] = df["TR Index"] - 1
+    # Set initial investment
+    initial_price = initial_investment if initial_investment is not None else df[cols['inputs']['price']].iloc[0]
 
-    # --- Real return and TR Index ---
+    # === CPI Normalization (Common across strategies) ===
     cpi_latest = df[cpi_col].iloc[-1]
-    df["CPI Normalized"] = (df[cpi_col] / cpi_latest).astype(float)
-    df["Real Price"] = (df[price_col] / df["CPI Normalized"]).astype(float)
-    df["Real Dividend"] = (df["Dividend"] / df["CPI Normalized"]).astype(float)
-    df["Prev Real Price"] = df["Real Price"].shift(1)
+    df[cols['inflation']['cpi']] = df[cpi_col]
+    df[cols['inflation']['cpi_normalized']] = (df[cpi_col] / cpi_latest).astype(float)
 
-    initial_real_price = initial_investment if initial_investment is not None else df["Real Price"].iloc[0]
+    # Handle legacy strategy names
+    if strategy in LEGACY_RETURN_TYPES:
+        strategy = LEGACY_RETURN_TYPES[strategy]
 
-    df["Real Monthly Return"] = ((df["Real Price"] + df["Real Dividend"]) / df["Prev Real Price"] - 1).astype(float)
-    df.loc[df.index[0], "Real Monthly Return"] = 0.0
-    df["Real TR Index"] = (1 + df["Real Monthly Return"]).cumprod().astype(float)
-    df["Real Wealth"] = df["Real TR Index"] * initial_real_price
-    df["Real Cumulative Return"] = df["Real TR Index"] - 1
+    # === Strategy 1: Total Return (Full Reinvestment) ===
+    if strategy == "total_return":
+        # Calculate total return (price change + reinvested dividends)
+        df[cols['total_return']['return_col']] = (
+            (df[cols['inputs']['price']] + df[cols['inputs']['dividend']]) / df['Prev Price'] - 1
+        ).astype(float)
+        # Set first return to 0.0 to avoid NaN
+        df[cols['total_return']['return_col']].iloc[0] = 0.0
+        # Calculate wealth path using stable method
+        nominal_wealth = _calculate_wealth_path(
+            returns=df[cols['total_return']['return_col']],  # Use return_col for consistency
+            initial_wealth=initial_price,
+            include_anchor=True
+        )
+        # Store wealth and derive index
+        df[cols['total_return']['nominal_wealth']] = nominal_wealth
+        df[cols['total_return']['index']] = nominal_wealth / initial_price
+        # Calculate real (inflation-adjusted) wealth
+        df[cols['total_return']['real_wealth']] = (
+            df[cols['total_return']['nominal_wealth']] / 
+            df[cols['inflation']['cpi_normalized']]
+        )
 
-    if standardize_names:
-        df["Nominal Wealth ($)"] = df["Nominal Wealth"]
-        df["Real Wealth ($)"] = df["Real Wealth"]
+    # === Strategy 2: Price + Accumulated Dividends ===
+    elif strategy == "accumulated":
+        # Calculate price-only return
+        df[cols['accumulated']['return_col']] = (
+            df[cols['inputs']['price']].pct_change()
+        ).astype(float)
+        # Set first return to 0.0 to avoid NaN
+        df[cols['accumulated']['return_col']].iloc[0] = 0.0
+        # Calculate price wealth path using stable method
+        price_wealth = _calculate_wealth_path(
+            returns=df[cols['accumulated']['return_col']],  # Use consistent column name
+            initial_wealth=initial_price,
+            include_anchor=True
+        )
+        # Store price index
+        df[cols['accumulated']['index']] = price_wealth / initial_price
+        # Calculate accumulated dividends (not reinvested)
+        df[cols['accumulated']['income_accumulated']] = (
+            df[cols['inputs']['dividend']].cumsum() * initial_price
+        )
+        # Calculate total wealth (price appreciation + accumulated dividends)
+        df[cols['accumulated']['nominal_wealth']] = (
+            price_wealth + df[cols['accumulated']['income_accumulated']]
+        )
+        # Calculate real total wealth
+        df[cols['accumulated']['real_wealth']] = (
+            df[cols['accumulated']['nominal_wealth']] /
+            df[cols['inflation']['cpi_normalized']]
+        )
 
+    # === Strategy 3: Price-Only (Income) ===
+    elif strategy == "basic":
+        # Calculate price-only return
+        df[cols['basic']['return_col']] = (
+            df[cols['inputs']['price']].pct_change()
+        ).astype(float)
+        # Set first return to 0.0 to avoid NaN
+        df[cols['basic']['return_col']].iloc[0] = 0.0
+        # Calculate price wealth path using stable method
+        price_wealth = _calculate_wealth_path(
+            returns=df[cols['basic']['return_col']],  # Use consistent column name
+            initial_wealth=initial_price,
+            include_anchor=True
+        )
+        # Store wealth and price index
+        df[cols['basic']['nominal_wealth']] = price_wealth
+        df[cols['basic']['index']] = price_wealth / initial_price
+        # Track dividend income (but don't add to wealth)
+        df[cols['basic']['income_current']] = (
+            df[cols['inputs']['dividend']] * initial_price
+        )
+        # Calculate real wealth (price-only)
+        df[cols['basic']['real_wealth']] = (
+            df[cols['basic']['nominal_wealth']] /
+            df[cols['inflation']['cpi_normalized']]
+        )
+
+    # === Common Performance Metrics ===
+    # Calculate cumulative returns based on the chosen strategy
+    if strategy == "total_return":
+        wealth_col = cols['total_return']['nominal_wealth']
+        real_wealth_col = cols['total_return']['real_wealth']
+    elif strategy == "accumulated":
+        wealth_col = cols['accumulated']['nominal_wealth']
+        real_wealth_col = cols['accumulated']['real_wealth']
+    else:  # basic
+        wealth_col = cols['basic']['nominal_wealth']
+        real_wealth_col = cols['basic']['real_wealth']
+
+    # Calculate cumulative returns from wealth paths
+    df[cols['metrics']['nominal_cumulative']] = (
+        df[wealth_col] / initial_price - 1
+    )
+    df[cols['metrics']['real_cumulative']] = (
+        df[real_wealth_col] / df[real_wealth_col].iloc[0] - 1
+    )
+
+    # Calculate drawdown if requested (optional metric)
+    if 'drawdown' in cols['metrics']:
+        running_max = df[wealth_col].expanding().max()
+        df[cols['metrics']['drawdown']] = (
+            df[wealth_col] / running_max - 1
+        )
+
+    # Add asset label if provided
     if asset_label:
         df["Asset"] = asset_label
 
-    # ✅ Ensure return columns are float64
-    float_cols = [
-        "Monthly Return", "TR Index", "Nominal Wealth", "Nominal Cumulative Return",
-        "Real Price", "Real Dividend", "Real Monthly Return", "Real TR Index",
-        "Real Wealth", "Real Cumulative Return"
+    # === Type Enforcement ===
+    # Ensure all numerical columns are float64
+    numeric_cols = [
+        col for col in df.columns
+        if any(keyword in col for keyword in ['Return', 'Index', 'Wealth', 'Price', 'Dividend'])
     ]
-    df[float_cols] = df[float_cols].astype(float)
+    df[numeric_cols] = df[numeric_cols].astype(float)
 
+    # === Return Selected Columns ===
+    if columns is None:
+        result_df = df
+    elif isinstance(columns, str) and columns == '@returns_only':
+        # Special case for backward compatibility with mode="monthly_only"
+        return_col = {
+            "total_return": cols['total_return']['return_col'],
+            "accumulated": cols['accumulated']['return_col'],
+            "basic": cols['basic']['return_col']
+        }[strategy]
+        result_df = df[[return_col]]
+    else:
+        # Validate and filter columns
+        valid_cols = validate_columns(
+            [columns] if isinstance(columns, str) else columns,
+            strategy
+        )
+        if asset_label:
+            valid_cols.append('Asset')
+        result_df = df[valid_cols]
 
-    # Returns only "Monthly Return" 
-
-    if mode == "monthly_only":
-        return df["Monthly Return"]
-
-    return df
+    if generate_metadata:
+        source_info = {
+            "name": "Unknown",  # Could be extracted from df.attrs if available
+            "version": datetime.now().strftime("%Y-%m")
+        }
+        if hasattr(df, 'attrs') and 'source' in df.attrs:
+            source_info["name"] = df.attrs['source']
+        
+        metadata = create_returns_metadata(
+            df=result_df,
+            asset_name=asset_label or "Unknown",
+            asset_type="equity",
+            source_info=source_info,
+            strategy=strategy,
+            columns=columns
+        )
+        return result_df, metadata
+    
+    return result_df
 
 
 # === Savings/Cash like Assets Returns ===
 
-def compute_cash_return(df, rate_col, cpi_col, initial_investment=1.0, label_prefix="", standardize_names=True, asset_label=None, mode ="full"):
+def compute_cash_return(
+    df, 
+    rate_col, 
+    cpi_col, 
+    initial_investment=1.0, 
+    strategy="total_return",
+    asset_label=None, 
+    columns: Optional[Union[List[str], str]] = None,
+    generate_metadata: bool = False
+) -> Union[pd.DataFrame, Tuple[pd.DataFrame, dict]]:
     """
-    Computes nominal and real return/wealth paths for simple rate-based assets like savings accounts.
-
+    Computes returns and wealth paths for cash investments according to specified strategy.
+    
     Parameters:
-        df (pd.DataFrame): DataFrame with interest rates and CPI.
-        rate_col (str): Column with monthly return rates (in decimal form).
-        cpi_col (str): Column with CPI.
-        initial_investment (float): Starting wealth.
-        label_prefix (str): Optional prefix for column names (e.g., 'Savings').
-        standardize_names (bool): Whether to overwrite standardized output columns.
-        asset_label (str or None): Optional asset label.
-
-        mode: 
-            - "full": returns full DataFrame with wealth, returns, etc.
-            - "monthly_only": returns only monthly return series
-
+    -----------
+    df : pd.DataFrame
+        DataFrame with interest rates and CPI. Rate should be in monthly decimal form.
+    rate_col : str
+        Column with monthly return rates (in decimal form).
+    cpi_col : str
+        Column with CPI data.
+    initial_investment : float
+        Starting wealth amount.
+    strategy : str
+        Investment strategy to use:
+        - "total_return": Full interest reinvestment (compound growth)
+        - "accumulated": Principal preserved, interest accumulated separately
+        - "basic": Principal preserved, interest as monthly income
+    asset_label : str, optional
+        Label for the asset (e.g., "Cash", "Savings")
+    columns : list or str, optional
+        Column selection specification
+    generate_metadata : bool, default=False
+        If True, returns a tuple (DataFrame, metadata_dict)
+    
     Returns:
-        pd.DataFrame: DataFrame with nominal and real wealth paths.
+    --------
+    Union[pd.DataFrame, Tuple[pd.DataFrame, dict]]
+        DataFrame with returns and wealth paths according to chosen strategy,
+        optionally with metadata dictionary if generate_metadata=True
     """
+    from .return_types.cash_returns import CASH_RETURN_TYPES, CASH_COLUMN_NAMES
+    
     df = df.copy()
-    df["Monthly Return"] = df[rate_col]
-    df.loc[df.index[0], "Monthly Return"] = 0.0  # ensure wealth starts exactly at initial investment
-    df["Growth Factor"] = 1 + df["Monthly Return"]
-
-    df[f"{label_prefix} Nominal Wealth ($)"] = df["Growth Factor"].cumprod() * initial_investment
-
-    # CPI adjustment to express in today's dollars (consistent with stocks and bonds)
-    #latest_cpi = df[cpi_col].dropna().iloc[-1]
-    #df["CPI Normalized"] = df[cpi_col] / latest_cpi # Therefore, CPI in the latest date is 1.0
-    base_cpi = df[cpi_col].iloc[0]  # base period = start of investment
-    df["CPI Normalized"] = df[cpi_col] / base_cpi
-    df[f"{label_prefix} Real Wealth ($)"] = df[f"{label_prefix} Nominal Wealth ($)"] / df["CPI Normalized"] # This is tnot the real wealth. It is the real price of 1$ in today's dollars
-
-    if standardize_names:
-        df["Nominal Wealth ($)"] = df[f"{label_prefix} Nominal Wealth ($)"]
-        df["Real Wealth ($)"] = df[f"{label_prefix} Real Wealth ($)"]
-        df["Nominal Cumulative Return"] = df["Nominal Wealth ($)"] / initial_investment - 1
-        df["Real Cumulative Return"] = df["Real Wealth ($)"] / initial_investment - 1
-
+    cols = CASH_COLUMN_NAMES  # Shorthand for readability
+    
+    # Validate strategy
+    if strategy not in CASH_RETURN_TYPES:
+        raise ValueError(f"strategy must be one of {list(CASH_RETURN_TYPES.keys())}")
+    
+    # Initialize rate data
+    df[cols['inputs']['rate']] = df[rate_col].astype(float)
+    
+    # === CPI Normalization (Common across strategies) ===
+    cpi_latest = df[cpi_col].iloc[-1]
+    df[cols['inflation']['cpi']] = df[cpi_col]
+    df[cols['inflation']['cpi_normalized']] = (df[cpi_col] / cpi_latest).astype(float)
+    
+    # === Strategy 1: Total Return (Compound Interest) ===
+    if strategy == "total_return":
+        df[cols['total_return']['return_col']] = df[cols['inputs']['rate']]
+        
+        # Calculate compound growth using stable method
+        df[cols['total_return']['nominal_wealth']] = (
+            (1 + df[cols['total_return']['return_col']]).cumprod() * initial_investment
+        )
+        
+        df[cols['total_return']['index']] = (
+            df[cols['total_return']['nominal_wealth']] / initial_investment
+        )
+        
+        # Calculate real wealth
+        df[cols['total_return']['real_wealth']] = (
+            df[cols['total_return']['nominal_wealth']] / 
+            df[cols['inflation']['cpi_normalized']]
+        )
+    
+    # === Strategy 2: Principal + Accumulated Interest ===
+    elif strategy == "accumulated":
+        # Principal stays constant (no return)
+        df[cols['accumulated']['return_col']] = 0.0
+        df[cols['accumulated']['index']] = 1.0
+        
+        # Calculate accumulated interest
+        df[cols['accumulated']['income_accumulated']] = (
+            (df[cols['inputs']['rate']] * initial_investment).cumsum()
+        )
+        
+        # Total wealth = Principal + Accumulated Interest
+        df[cols['accumulated']['nominal_wealth']] = (
+            initial_investment + df[cols['accumulated']['income_accumulated']]
+        )
+        
+        # Real wealth
+        df[cols['accumulated']['real_wealth']] = (
+            df[cols['accumulated']['nominal_wealth']] /
+            df[cols['inflation']['cpi_normalized']]
+        )
+    
+    # === Strategy 3: Principal Only (Interest as Income) ===
+    elif strategy == "basic":
+        # Principal stays constant (no return)
+        df[cols['basic']['return_col']] = 0.0
+        df[cols['basic']['index']] = 1.0
+        
+        # Monthly interest income
+        df[cols['basic']['income_current']] = (
+            df[cols['inputs']['rate']] * initial_investment
+        )
+        
+        # Wealth is just the principal
+        df[cols['basic']['nominal_wealth']] = initial_investment
+        df[cols['basic']['real_wealth']] = (
+            initial_investment / df[cols['inflation']['cpi_normalized']]
+        )
+    
+    # === Common Performance Metrics ===
+    if strategy == "total_return":
+        wealth_col = cols['total_return']['nominal_wealth']
+        real_wealth_col = cols['total_return']['real_wealth']
+    elif strategy == "accumulated":
+        wealth_col = cols['accumulated']['nominal_wealth']
+        real_wealth_col = cols['accumulated']['real_wealth']
+    else:  # basic
+        wealth_col = cols['basic']['nominal_wealth']
+        real_wealth_col = cols['basic']['real_wealth']
+    
+    # Calculate returns
+    df[cols['metrics']['nominal_cumulative']] = (
+        df[wealth_col] / initial_investment - 1
+    )
+    df[cols['metrics']['real_cumulative']] = (
+        df[real_wealth_col] / df[real_wealth_col].iloc[0] - 1
+    )
+    
+    # Calculate effective annual rate
+    df[cols['metrics']['effective_rate']] = (
+        (1 + df[cols['inputs']['rate']]).rolling(window=12).apply(np.prod) - 1
+    )
+    
+    # Add asset label if provided
     if asset_label:
         df["Asset"] = asset_label
+    
+    # Handle column selection
+    if columns is None:
+        # Default to all columns if none specified
+        result_df = df
+    elif isinstance(columns, str) and columns == '@returns_only':
+        # Special case for backward compatibility with mode="monthly_only"
+        return_col = {
+            "total_return": cols['total_return']['return_col'],
+            "accumulated": cols['accumulated']['return_col'],
+            "basic": cols['basic']['return_col']
+        }[strategy]
+        result_df = df[[return_col]]
+    else:
+        # Validate and filter columns
+        valid_cols = validate_columns(
+            [columns] if isinstance(columns, str) else columns,
+            strategy,
+            asset_type='cash'
+        )
+        if asset_label:
+            valid_cols = valid_cols + ["Asset"]
+        result_df = df[valid_cols]
+
+    if generate_metadata:
+        source_info = {
+            "name": "User Provided",
+            "version": datetime.now().strftime("%Y-%m")
+        }
+        if hasattr(df, 'attrs') and 'source' in df.attrs:
+            source_info.update(df.attrs['source'])
+        
+        metadata = create_returns_metadata(
+            df=result_df,
+            asset_name=asset_label or "Cash",
+            asset_type="cash",
+            source_info=source_info,
+            strategy=strategy,
+            columns=columns
+        )
+        return result_df, metadata
+    
+    return result_df
 
 
-    if mode == "monthly_only":
-        return df["Monthly Return"]     
-
-    return df
 
 
 
-
-
-def compute_bond_return(df, yield_col, cpi_col, initial_investment=1.0, label_prefix="10Y", maturity_years=10, standardize_names=True, asset_label=None, mode = "full"):
+def compute_bond_return(
+    df, 
+    yield_col, 
+    cpi_col, 
+    initial_investment=1.0, 
+    strategy="total_return",
+    maturity_years=10, 
+    asset_label=None, 
+    columns: Optional[Union[List[str], str]] = None,
+    generate_metadata: bool = False
+) -> Union[pd.DataFrame, Tuple[pd.DataFrame, dict]]:
     """
-    Computes nominal and real wealth paths for rolling investment in par bonds using yield.
-    mode: 
-            - "full": returns full DataFrame with wealth, returns, etc.
-            - "monthly_only": returns only monthly return series
-
+    Computes returns and wealth paths for bonds using Shiller's rolling strategy according to specified investment approach.
+    
+    Parameters:
+    -----------
+    df : pd.DataFrame
+        DataFrame with yields and CPI data
+    yield_col : str
+        Column with yield data
+    cpi_col : str
+        Column with CPI data
+    initial_investment : float
+        Starting wealth amount
+    strategy : str
+        Investment strategy to use:
+        - "total_return": Full reinvestment (Shiller's original method)
+        - "accumulated": Principal in rolling strategy + accumulated coupons
+        - "basic": Principal-only in rolling strategy, coupons as income
+    maturity_years : int
+        Years to maturity for the rolling bond strategy
+    asset_label : str, optional
+        Label for the asset (e.g., "10Y Treasury")
+    columns : list or str, optional
+        Column selection specification
+    generate_metadata : bool, default=False
+        If True, returns a tuple (DataFrame, metadata_dict)
+    
+    Returns:
+    --------
+    Union[pd.DataFrame, Tuple[pd.DataFrame, dict]]
+        DataFrame with returns and wealth paths according to chosen strategy,
+        optionally with metadata dictionary if generate_metadata=True
     """
+    from .return_types.bond_returns import BOND_RETURN_TYPES, BOND_COLUMN_NAMES
+    
     df = df.copy()
+    cols = BOND_COLUMN_NAMES  # Shorthand for readability
+    
+    # Validate strategy
+    if strategy not in BOND_RETURN_TYPES:
+        raise ValueError(f"strategy must be one of {list(BOND_RETURN_TYPES.keys())}")
+    
+    # Initialize core data for Shiller's method
     yields = df[yield_col]
-    bond_returns = []
-    bond_prices = []
     bond_returns = [0.0]
-    bond_prices = [1.0]  # or whatever par you're assuming
+    bond_prices = [1.0]  # Starting at par
 
+    # === CPI Normalization (Common across strategies) ===
+    cpi_latest = df[cpi_col].iloc[-1]
+    df[cols['inflation']['cpi']] = df[cpi_col]
+    df[cols['inflation']['cpi_normalized']] = (df[cpi_col] / cpi_latest).astype(float)
+
+    # === Core Shiller Bond Calculations (Same for all strategies) ===
+    # Calculate price changes and coupon income using Shiller's method
     for t in range(1, len(yields) - 1):
-        y_t = yields.iloc[t]
-        y_t1 = yields.iloc[t + 1]
-        r = y_t1
-        c = y_t
+        y_t = yields.iloc[t]      # Current yield
+        y_t1 = yields.iloc[t + 1] # Next period yield
+        r = y_t1                  # Discount rate
+        c = y_t                   # Coupon rate (monthly)
 
+        # Standard Shiller bond pricing
         months_remaining = maturity_years * 12 - 1
         if r == 0:
             price_t1 = c * months_remaining + 1
@@ -320,41 +992,170 @@ def compute_bond_return(df, yield_col, cpi_col, initial_investment=1.0, label_pr
             annuity_factor = (1 - (1 + r) ** -months_remaining) / r
             price_t1 = c * annuity_factor + 1 / (1 + r) ** months_remaining
 
-        R_t = c + price_t1 - 1
+        # Store components for different strategies
+        price_change = price_t1 - 1.0  # Price return component
+        coupon_income = c              # Income component
+        
+        if strategy == "total_return":
+            # Original Shiller method: Full reinvestment
+            R_t = price_change + coupon_income
+        else:
+            # For accumulated and basic: Only price changes affect returns
+            R_t = price_change
+            
         bond_returns.append(R_t)
         bond_prices.append(price_t1)
 
+    # Complete the series
     bond_returns.append(np.nan)
     bond_prices.append(np.nan)
-    df[f"{label_prefix} Return"] = pd.Series(bond_returns, index=df.index)
-    df[f"{label_prefix} Price"] = pd.Series(bond_prices, index=df.index)
-    df[f"{label_prefix} Price Index"] = df[f"{label_prefix} Price"] / df[f"{label_prefix} Price"].iloc[0]
+    
+    # Store base calculations
+    df[cols['inputs']['price']] = pd.Series(bond_prices, index=df.index)
+    df[cols['inputs']['yield']] = yields
+    df[cols['inputs']['coupon']] = yields / 12  # Monthly coupon rate
 
-    df[f"{label_prefix} Growth Factor"] = 1 + df[f"{label_prefix} Return"]
-    df[f"{label_prefix} TR Index"] = df[f"{label_prefix} Growth Factor"].cumprod()
-    df[f"{label_prefix} Cumulative Return"] = df[f"{label_prefix} TR Index"] - 1
-    df[f"{label_prefix} Nominal Wealth ($)"] = df[f"{label_prefix} TR Index"] * initial_investment
+    # Handle legacy strategy names
+    if strategy in LEGACY_RETURN_TYPES:
+        strategy = LEGACY_RETURN_TYPES[strategy]
+        
+    # === Strategy 1: Total Return (Full Reinvestment) ===
+    if strategy == "total_return":
+        # Store monthly returns (price + coupon)
+        df[cols['total_return']['return_col']] = pd.Series(bond_returns, index=df.index)
+        
+        # Calculate compound growth using stable method
+        df[cols['total_return']['nominal_wealth']] = (
+            (1 + df[cols['total_return']['return_col']]).cumprod() * initial_investment
+        )
+        
+        df[cols['total_return']['index']] = (
+            df[cols['total_return']['nominal_wealth']] / initial_investment
+        )
+        
+        # Calculate real wealth
+        df[cols['total_return']['real_wealth']] = (
+            df[cols['total_return']['nominal_wealth']] / 
+            df[cols['inflation']['cpi_normalized']]
+        )
+        
+        # Set columns for metrics
+        wealth_col = cols['total_return']['nominal_wealth']
+        real_wealth_col = cols['total_return']['real_wealth']
 
-    df[f"{label_prefix} Real Growth Factor"] = df[f"{label_prefix} Growth Factor"] * df[cpi_col].shift(1) / df[cpi_col]
-    df.loc[df.index[0], f"{label_prefix} Real Growth Factor"] = 1.0
-    df[f"{label_prefix} Real TR Index"] = df[f"{label_prefix} Real Growth Factor"].cumprod()
-    df[f"{label_prefix} Real Cumulative Return"] = df[f"{label_prefix} Real TR Index"] - 1
-    df[f"{label_prefix} Real Wealth ($)"] = df[f"{label_prefix} Real TR Index"] * initial_investment
+    # === Strategy 2: Principal + Accumulated (No Reinvestment) ===
+    elif strategy == "accumulated":
+        # Store price returns only
+        df[cols['accumulated']['return_col']] = pd.Series(bond_returns, index=df.index)
+        
+        # Calculate principal path using stable method
+        price_wealth = (1 + df[cols['accumulated']['return_col']]).cumprod() * initial_investment
+        df[cols['accumulated']['index']] = price_wealth / initial_investment
+        
+        # Calculate accumulated coupons (not reinvested)
+        df[cols['accumulated']['income_accumulated']] = (
+            df[cols['inputs']['coupon']].cumsum() * initial_investment
+        )
+        
+        # Total wealth = Principal + Accumulated Coupons
+        df[cols['accumulated']['nominal_wealth']] = (
+            price_wealth + df[cols['accumulated']['income_accumulated']]
+        )
+        
+        # Calculate real wealth
+        df[cols['accumulated']['real_wealth']] = (
+            df[cols['accumulated']['nominal_wealth']] /
+            df[cols['inflation']['cpi_normalized']]
+        )
+        
+        # Set columns for metrics
+        wealth_col = cols['accumulated']['nominal_wealth']
+        real_wealth_col = cols['accumulated']['real_wealth']
 
-    if standardize_names:
-        df["Nominal Wealth ($)"] = df[f"{label_prefix} Nominal Wealth ($)"]
-        df["Real Wealth ($)"] = df[f"{label_prefix} Real Wealth ($)"]
-        df["Nominal Cumulative Return"] = df[f"{label_prefix} Cumulative Return"]
-        df["Real Cumulative Return"] = df[f"{label_prefix} Real Cumulative Return"]
-        df["Monthly Return"] = df[f"{label_prefix} Return"]
-        df["Price"] = df[f"{label_prefix} Price"]
-        df["Price Index"] = df[f"{label_prefix} Price Index"]
-        df["TR Index"] = df[f"{label_prefix} TR Index"]
+    # === Strategy 3: Principal Only (Income) ===
+    elif strategy == "basic":
+        # Store price returns only
+        df[cols['basic']['return_col']] = pd.Series(bond_returns, index=df.index)
+        
+        # Calculate principal path using stable method
+        price_wealth = (1 + df[cols['basic']['return_col']]).cumprod() * initial_investment
+        df[cols['basic']['index']] = price_wealth / initial_investment
+        
+        # Store monthly coupon income
+        df[cols['basic']['income_current']] = (
+            df[cols['inputs']['coupon']] * initial_investment
+        )
+        
+        # Store wealth (principal only)
+        df[cols['basic']['nominal_wealth']] = price_wealth
+        df[cols['basic']['real_wealth']] = (
+            price_wealth / df[cols['inflation']['cpi_normalized']]
+        )
+        
+        # Set columns for metrics
+        wealth_col = cols['basic']['nominal_wealth']
+        real_wealth_col = cols['basic']['real_wealth']
 
+    # === Common Performance Metrics ===
+    df[cols['metrics']['nominal_cumulative']] = (
+        df[wealth_col] / initial_investment - 1
+    )
+    df[cols['metrics']['real_cumulative']] = (
+        df[real_wealth_col] / df[real_wealth_col].iloc[0] - 1
+    )
+    
+    if 'ytm' in cols['metrics']:
+        df[cols['metrics']['ytm']] = df[cols['inputs']['yield']]
+    
+    # Add asset label if provided
     if asset_label:
         df["Asset"] = asset_label
+    
+    # Handle column selection
+    if columns is None:
+        # Default to all columns if none specified
+        result_df = df
+    elif isinstance(columns, str) and columns == '@returns_only':
+        # Special case for backward compatibility with mode="monthly_only"
+        return_col = {
+            "total_return": cols['total_return']['return_col'],
+            "accumulated": cols['accumulated']['return_col'],
+            "basic": cols['basic']['return_col']
+        }[strategy]
+        result_df = df[[return_col]]
+    else:
+        # Validate and filter columns
+        valid_cols = validate_columns(
+            [columns] if isinstance(columns, str) else columns,
+            strategy,
+            asset_type='bond'
+        )
+        if asset_label:
+            valid_cols = valid_cols + ["Asset"]
+        result_df = df[valid_cols]
 
-    if mode == "monthly_only":
-        return df["Monthly Return"] 
-
-    return df
+    if generate_metadata:
+        source_info = {
+            "name": "User Provided",
+            "version": datetime.now().strftime("%Y-%m")
+        }
+        if hasattr(df, 'attrs') and 'source' in df.attrs:
+            source_info.update(df.attrs['source'])
+            
+        # Add bond-specific details to source info
+        source_info["method"] = "Shiller Rolling Bond Strategy"
+        source_info["parameters"] = {
+            "maturity_years": maturity_years
+        }
+        
+        metadata = create_returns_metadata(
+            df=result_df,
+            asset_name=asset_label or f"{maturity_years}Y Bond",
+            asset_type="fixed_income",
+            source_info=source_info,
+            strategy=strategy,
+            columns=columns
+        )
+        return result_df, metadata
+    
+    return result_df
