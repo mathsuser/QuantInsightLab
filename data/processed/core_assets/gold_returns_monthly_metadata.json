@@ -1,33 +1,508 @@
 {
-    "asset": "Gold",
-    "data_type": "returns",
-    "frequency": "monthly",
-    "columns": [
-        "Price",
-        "Dividend",
-        "Adj Close",
-        "Asset",
-        "Source",
-        "Frequency",
-        "CPI",
-        "Prev Price",
-        "Monthly Return",
-        "TR Index",
-        "Nominal Wealth",
-        "Nominal Cumulative Return",
-        "CPI Normalized",
-        "Real Price",
-        "Real Dividend",
-        "Prev Real Price",
-        "Real Monthly Return",
-        "Real TR Index",
-        "Real Wealth",
-        "Real Cumulative Return",
-        "Nominal Wealth ($)",
-        "Real Wealth ($)"
-    ],
-    "last_update": "2025-07-20",
-    "start_date": "1871-01-31",
-    "end_date": "2025-05-31",
-    "row_count": 1853
+  "basic": {
+    "asset": {
+      "name": "Gold",
+      "type": "equity",
+      "source": {
+        "name": "Unknown",
+        "version": "2025-08"
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "basic",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of dividends, maximizing compound growth",
+          "required_cols": [
+            "Price",
+            "Dividend"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Price + Accumulated Dividends",
+          "description": "Price changes plus dividends stored as cash",
+          "required_cols": [
+            "Price",
+            "Dividend"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Price-Only Return",
+          "description": "Price changes only, dividends extracted as income",
+          "required_cols": [
+            "Price"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price-Only Nominal Wealth ($)",
+            "Price-Only Real Wealth ($)",
+            "Monthly Dividend Income ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price-Only Nominal Wealth ($)",
+            "Price-Only Real Wealth ($)",
+            "Monthly Dividend Income ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Price": null,
+      "Dividend": null,
+      "Adj Close": null,
+      "Asset": null,
+      "Source": null,
+      "Frequency": null,
+      "CPI": null,
+      "Prev Price": null,
+      "CPI Normalized": null,
+      "Price Monthly Return": null,
+      "Price-Only Nominal Wealth ($)": null,
+      "Price Index": null,
+      "Monthly Dividend Income ($)": null,
+      "Price-Only Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Drawdown": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "accumulated": {
+    "asset": {
+      "name": "Gold",
+      "type": "equity",
+      "source": {
+        "name": "Unknown",
+        "version": "2025-08"
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "accumulated",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of dividends, maximizing compound growth",
+          "required_cols": [
+            "Price",
+            "Dividend"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Price + Accumulated Dividends",
+          "description": "Price changes plus dividends stored as cash",
+          "required_cols": [
+            "Price",
+            "Dividend"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Price-Only Return",
+          "description": "Price changes only, dividends extracted as income",
+          "required_cols": [
+            "Price"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price+Div Nominal Wealth ($)",
+            "Price+Div Real Wealth ($)",
+            "Accumulated Dividends ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price+Div Nominal Wealth ($)",
+            "Price+Div Real Wealth ($)",
+            "Accumulated Dividends ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Price": null,
+      "Dividend": null,
+      "Adj Close": null,
+      "Asset": null,
+      "Source": null,
+      "Frequency": null,
+      "CPI": null,
+      "Prev Price": null,
+      "CPI Normalized": null,
+      "Price Monthly Return": null,
+      "Price Index": null,
+      "Accumulated Dividends ($)": null,
+      "Price+Div Nominal Wealth ($)": null,
+      "Price+Div Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Drawdown": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "total_return": {
+    "asset": {
+      "name": "Gold",
+      "type": "equity",
+      "source": {
+        "name": "Unknown",
+        "version": "2025-08"
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "total_return",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of dividends, maximizing compound growth",
+          "required_cols": [
+            "Price",
+            "Dividend"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Price + Accumulated Dividends",
+          "description": "Price changes plus dividends stored as cash",
+          "required_cols": [
+            "Price",
+            "Dividend"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Price-Only Return",
+          "description": "Price changes only, dividends extracted as income",
+          "required_cols": [
+            "Price"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "TR Nominal Wealth ($)",
+            "TR Real Wealth ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return",
+            "Drawdown"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "TR Nominal Wealth ($)",
+            "TR Real Wealth ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return",
+            "Drawdown"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Price": null,
+      "Dividend": null,
+      "Adj Close": null,
+      "Asset": null,
+      "Source": null,
+      "Frequency": null,
+      "CPI": null,
+      "Prev Price": null,
+      "CPI Normalized": null,
+      "Total Monthly Return": null,
+      "TR Nominal Wealth ($)": null,
+      "Total Return Index": null,
+      "TR Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Drawdown": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  }
 }

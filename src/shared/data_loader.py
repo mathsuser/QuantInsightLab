@@ -9,7 +9,7 @@ from datetime import datetime
 
 """
 Module: data_loader.py
-Purpose: Functions to load and preprocess financial data from various sources
+Purpose: Functions to load and preprocess financial data from various sources, including robust DataFrame alignment utilities.
 
 Dependencies:
     - pandas
@@ -23,12 +23,15 @@ Usage:
     - Merge multiple asset DataFrames into a single time-aligned DataFrame.
     - Convert annual rates to monthly rates.
     - Load and preprocess Fama-French 5-Factor data for both monthly and daily frequencies.
+    - Align multiple DataFrames to the latest common date with no NaNs in essential columns using align_asset_dataframes().
 
-
+Recent Updates:
+    - 2025-08-26: Added align_asset_dataframes utility for robust DataFrame alignment across assets, now used in prepare_core_assets.py pipeline.
+    - 2025-08-26: Updated documentation and workflow for robust NaN handling and DataFrame alignment.
 
 Author: Fatima Ezzahra Jabiri
 Created: 2025-06-04
-Last updated: 2025-07-18
+Last updated: 2025-08-26
 """
 
 # ------------------------------
@@ -417,7 +420,8 @@ def standardize_asset_df(
     start_date=None,
     asset_label=None,
     source=None,
-    frequency="monthly"
+    frequency="monthly",
+    dividend_mode="zero"  # "zero" (default) or "preserve"
 ):
     """
     Standardizes an asset DataFrame for unified analysis.
@@ -429,11 +433,15 @@ def standardize_asset_df(
     # Select and rename price
     df["Price"] = df[price_col]
 
-    # Handle dividend column
+
+    # Handle dividend column with mode
     if dividend_col and dividend_col in df.columns:
         df["Dividend"] = df[dividend_col]
+        if dividend_mode == "zero":
+            df["Dividend"] = df["Dividend"].fillna(0.0)
+        # if "preserve", keep NaNs
     else:
-        df["Dividend"] = 0.0
+        df["Dividend"] = 0.0 if dividend_mode == "zero" else np.nan
 
     # Keep only the relevant columns before merging CPI
     df = df[["Price", "Dividend"]]
@@ -687,3 +695,10 @@ def compare_metadata_json(new_path, orig_path):
         status = '✅ MATCH' if new_val == orig_val else '❌ DIFF'
         print(f"{key}:\n  New:  {new_val}\n  Orig: {orig_val}\n  Status: {status}\n")
     print("=== END ===")
+
+
+
+### helpers: 
+# 
+# 
+# 

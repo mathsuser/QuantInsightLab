@@ -1,24 +1,493 @@
 {
-    "asset": "cash",
-    "data_type": "returns",
-    "frequency": "monthly",
-    "columns": [
-        "Monthly Rate (decimal)",
-        "Monthly Rate (%)",
-        "CPI",
-        "Asset",
-        "Monthly Return",
-        "Growth Factor",
-        " Nominal Wealth ($)",
-        "CPI Normalized",
-        " Real Wealth ($)",
-        "Nominal Wealth ($)",
-        "Real Wealth ($)",
-        "Nominal Cumulative Return",
-        "Real Cumulative Return"
-    ],
-    "last_update": "2025-07-20",
-    "start_date": "1871-01-31",
-    "end_date": "2025-06-30",
-    "row_count": 1854
+  "basic": {
+    "asset": {
+      "name": "cash",
+      "type": "cash",
+      "source": {
+        "name": "User Provided",
+        "version": "2025-08"
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "basic",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of interest, maximizing compound growth",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Principal + Accumulated Interest",
+          "description": "Principal preserved, interest stored separately",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Principal-Only",
+          "description": "Principal preserved, interest extracted as income",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price-Only Nominal Wealth ($)",
+            "Price-Only Real Wealth ($)",
+            "Monthly Dividend Income ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price-Only Nominal Wealth ($)",
+            "Price-Only Real Wealth ($)",
+            "Monthly Dividend Income ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Monthly Rate (decimal)": null,
+      "Monthly Rate (%)": null,
+      "CPI": null,
+      "Asset": null,
+      "Rate": null,
+      "CPI Normalized": null,
+      "Principal Monthly Return": null,
+      "Principal Index": null,
+      "Monthly Interest Income ($)": null,
+      "Principal-Only Nominal Wealth ($)": null,
+      "Principal-Only Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Effective Annual Rate": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "accumulated": {
+    "asset": {
+      "name": "cash",
+      "type": "cash",
+      "source": {
+        "name": "User Provided",
+        "version": "2025-08"
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "accumulated",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of interest, maximizing compound growth",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Principal + Accumulated Interest",
+          "description": "Principal preserved, interest stored separately",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Principal-Only",
+          "description": "Principal preserved, interest extracted as income",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price+Div Nominal Wealth ($)",
+            "Price+Div Real Wealth ($)",
+            "Accumulated Dividends ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price+Div Nominal Wealth ($)",
+            "Price+Div Real Wealth ($)",
+            "Accumulated Dividends ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Monthly Rate (decimal)": null,
+      "Monthly Rate (%)": null,
+      "CPI": null,
+      "Asset": null,
+      "Rate": null,
+      "CPI Normalized": null,
+      "Principal Monthly Return": null,
+      "Principal Index": null,
+      "Accumulated Interest ($)": null,
+      "Principal+Int Nominal Wealth ($)": null,
+      "Principal+Int Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Effective Annual Rate": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "total_return": {
+    "asset": {
+      "name": "cash",
+      "type": "cash",
+      "source": {
+        "name": "User Provided",
+        "version": "2025-08"
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "total_return",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of interest, maximizing compound growth",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Principal + Accumulated Interest",
+          "description": "Principal preserved, interest stored separately",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Principal-Only",
+          "description": "Principal preserved, interest extracted as income",
+          "required_cols": [
+            "Rate"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "TR Nominal Wealth ($)",
+            "TR Real Wealth ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return",
+            "Drawdown"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "TR Nominal Wealth ($)",
+            "TR Real Wealth ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return",
+            "Drawdown"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Monthly Rate (decimal)": null,
+      "Monthly Rate (%)": null,
+      "CPI": null,
+      "Asset": null,
+      "Rate": null,
+      "CPI Normalized": null,
+      "Total Monthly Return": null,
+      "TR Nominal Wealth ($)": null,
+      "Total Return Index": null,
+      "TR Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Effective Annual Rate": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  }
 }

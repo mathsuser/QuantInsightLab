@@ -1,34 +1,526 @@
 {
-    "asset": "10Y Treasury",
-    "data_type": "returns",
-    "frequency": "monthly",
-    "columns": [
-        "Monthly Rate (decimal)",
-        "Monthly Rate (%)",
-        "CPI",
-        "Asset",
-        "10Y Return",
-        "10Y Price",
-        "10Y Price Index",
-        "10Y Growth Factor",
-        "10Y TR Index",
-        "10Y Cumulative Return",
-        "10Y Nominal Wealth ($)",
-        "10Y Real Growth Factor",
-        "10Y Real TR Index",
-        "10Y Real Cumulative Return",
-        "10Y Real Wealth ($)",
-        "Nominal Wealth ($)",
-        "Real Wealth ($)",
-        "Nominal Cumulative Return",
-        "Real Cumulative Return",
-        "Monthly Return",
-        "Price",
-        "Price Index",
-        "TR Index"
-    ],
-    "last_update": "2025-07-20",
-    "start_date": "1871-01-31",
-    "end_date": "2025-06-30",
-    "row_count": 1854
+  "basic": {
+    "asset": {
+      "name": "10Y Treasury",
+      "type": "fixed_income",
+      "source": {
+        "name": "User Provided",
+        "version": "2025-08",
+        "method": "Shiller Rolling Bond Strategy",
+        "parameters": {
+          "maturity_years": 10
+        }
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "basic",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of coupons, including price changes",
+          "required_cols": [
+            "Price",
+            "Yield",
+            "Coupon"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Principal + Accumulated Coupons",
+          "description": "Principal value changes plus accumulated coupons",
+          "required_cols": [
+            "Price",
+            "Yield",
+            "Coupon"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Principal-Only",
+          "description": "Principal value changes only, coupons as income",
+          "required_cols": [
+            "Price",
+            "Yield"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price-Only Nominal Wealth ($)",
+            "Price-Only Real Wealth ($)",
+            "Monthly Dividend Income ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price-Only Nominal Wealth ($)",
+            "Price-Only Real Wealth ($)",
+            "Monthly Dividend Income ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Monthly Rate (decimal)": null,
+      "Monthly Rate (%)": null,
+      "CPI": null,
+      "Asset": null,
+      "CPI Normalized": null,
+      "Price": null,
+      "Yield": null,
+      "Coupon": null,
+      "Principal Monthly Return": null,
+      "Principal Index": null,
+      "Monthly Coupon Income ($)": null,
+      "Principal-Only Nominal Wealth ($)": null,
+      "Principal-Only Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Yield to Maturity": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "accumulated": {
+    "asset": {
+      "name": "10Y Treasury",
+      "type": "fixed_income",
+      "source": {
+        "name": "User Provided",
+        "version": "2025-08",
+        "method": "Shiller Rolling Bond Strategy",
+        "parameters": {
+          "maturity_years": 10
+        }
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "accumulated",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of coupons, including price changes",
+          "required_cols": [
+            "Price",
+            "Yield",
+            "Coupon"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Principal + Accumulated Coupons",
+          "description": "Principal value changes plus accumulated coupons",
+          "required_cols": [
+            "Price",
+            "Yield",
+            "Coupon"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Principal-Only",
+          "description": "Principal value changes only, coupons as income",
+          "required_cols": [
+            "Price",
+            "Yield"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price+Div Nominal Wealth ($)",
+            "Price+Div Real Wealth ($)",
+            "Accumulated Dividends ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Price Monthly Return",
+            "Price Index",
+            "Price+Div Nominal Wealth ($)",
+            "Price+Div Real Wealth ($)",
+            "Accumulated Dividends ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Monthly Rate (decimal)": null,
+      "Monthly Rate (%)": null,
+      "CPI": null,
+      "Asset": null,
+      "CPI Normalized": null,
+      "Price": null,
+      "Yield": null,
+      "Coupon": null,
+      "Principal Monthly Return": null,
+      "Principal Index": null,
+      "Accumulated Coupons ($)": null,
+      "Principal+Cpn Nominal Wealth ($)": null,
+      "Principal+Cpn Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Yield to Maturity": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "total_return": {
+    "asset": {
+      "name": "10Y Treasury",
+      "type": "fixed_income",
+      "source": {
+        "name": "User Provided",
+        "version": "2025-08",
+        "method": "Shiller Rolling Bond Strategy",
+        "parameters": {
+          "maturity_years": 10
+        }
+      }
+    },
+    "data": {
+      "type": "returns",
+      "frequency": "monthly",
+      "coverage": {
+        "start_date": "1871-01-31",
+        "end_date": "2025-07-31",
+        "row_count": 1855,
+        "last_update": "2025-08-26"
+      }
+    },
+    "strategies": {
+      "available": [
+        "total_return",
+        "accumulated",
+        "basic"
+      ],
+      "current": "total_return",
+      "descriptions": {
+        "total_return": {
+          "name": "Total Return",
+          "description": "Full reinvestment of coupons, including price changes",
+          "required_cols": [
+            "Price",
+            "Yield",
+            "Coupon"
+          ],
+          "wealth_type": "compound"
+        },
+        "accumulated": {
+          "name": "Principal + Accumulated Coupons",
+          "description": "Principal value changes plus accumulated coupons",
+          "required_cols": [
+            "Price",
+            "Yield",
+            "Coupon"
+          ],
+          "wealth_type": "split"
+        },
+        "basic": {
+          "name": "Principal-Only",
+          "description": "Principal value changes only, coupons as income",
+          "required_cols": [
+            "Price",
+            "Yield"
+          ],
+          "wealth_type": "basic"
+        }
+      }
+    },
+    "column_groups": {
+      "predefined": {
+        "minimal": {
+          "description": "Column group for minimal",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index"
+          ]
+        },
+        "wealth": {
+          "description": "Column group for wealth",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "TR Nominal Wealth ($)",
+            "TR Real Wealth ($)"
+          ]
+        },
+        "analysis": {
+          "description": "Column group for analysis",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return",
+            "Drawdown"
+          ]
+        },
+        "all": {
+          "description": "Column group for all",
+          "columns": [
+            "Total Monthly Return",
+            "Total Return Index",
+            "TR Nominal Wealth ($)",
+            "TR Real Wealth ($)",
+            "Nominal Cumulative Return",
+            "Real Cumulative Return",
+            "Drawdown"
+          ]
+        }
+      },
+      "current": "@all"
+    },
+    "columns": {
+      "Monthly Rate (decimal)": null,
+      "Monthly Rate (%)": null,
+      "CPI": null,
+      "Asset": null,
+      "CPI Normalized": null,
+      "Price": null,
+      "Yield": null,
+      "Coupon": null,
+      "Total Monthly Return": null,
+      "TR Nominal Wealth ($)": null,
+      "Total Return Index": null,
+      "TR Real Wealth ($)": null,
+      "Nominal Cumulative Return": null,
+      "Real Cumulative Return": null,
+      "Yield to Maturity": null
+    },
+    "methodology": {
+      "return_calculation": {
+        "type": "time-weighted",
+        "frequency": "monthly",
+        "compounding": "discrete",
+        "pricing": "month-end"
+      },
+      "inflation_adjustment": {
+        "base_date": "latest",
+        "index": "CPI",
+        "calculation": "nominal / (CPI/CPI_latest)"
+      },
+      "numerical_precision": {
+        "returns": 6,
+        "prices": 2,
+        "indexes": 6
+      }
+    },
+    "validation": {
+      "rules": [
+        {
+          "column": "Monthly Return",
+          "type": "range",
+          "min": -1.0,
+          "max": null
+        }
+      ],
+      "dependencies": [
+        {
+          "target": "Real Wealth ($)",
+          "requires": [
+            "Nominal Wealth ($)",
+            "CPI Normalized"
+          ]
+        }
+      ]
+    },
+    "changes": {
+      "latest": {
+        "date": "2025-08-26",
+        "description": "Enhanced metadata with strategy and column documentation",
+        "version": "2.0.0"
+      },
+      "history": [
+        {
+          "date": "2025-07-20",
+          "description": "Initial version",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  }
 }
