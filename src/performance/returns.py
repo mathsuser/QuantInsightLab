@@ -46,6 +46,8 @@ import json
 from datetime import datetime
 from typing import List, Optional, Union, Tuple, Dict
 from .return_types.equity_returns import EQUITY_RETURN_TYPES, EQUITY_COLUMN_NAMES
+from .return_types.bond_returns import BOND_RETURN_TYPES, BOND_COLUMN_NAMES
+from .return_types.cash_returns import CASH_RETURN_TYPES, CASH_COLUMN_NAMES
 from .return_types.column_groups import validate_columns, get_available_columns
 
 
@@ -763,7 +765,7 @@ def compute_cash_return(
         DataFrame with returns and wealth paths according to chosen strategy,
         optionally with metadata dictionary if generate_metadata=True
     """
-    from .return_types.cash_returns import CASH_RETURN_TYPES, CASH_COLUMN_NAMES
+    
     
     df = df.copy()
     cols = CASH_COLUMN_NAMES  # Shorthand for readability
@@ -957,7 +959,7 @@ def compute_bond_return(
         DataFrame with returns and wealth paths according to chosen strategy,
         optionally with metadata dictionary if generate_metadata=True
     """
-    from .return_types.bond_returns import BOND_RETURN_TYPES, BOND_COLUMN_NAMES
+    
     
     df = df.copy()
     cols = BOND_COLUMN_NAMES  # Shorthand for readability
