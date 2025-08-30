@@ -7,6 +7,7 @@ Explore rule-based investment strategies and systematic frameworks for asset all
 Quant-curious investors and professionals looking for structured approaches to decision-making.
 
 ## 📚 Contents (planned)
+- Buy-and-hold backtest engine and framework
 - Systematic macro signal construction
 - Descriptive frameworks (identify regime, not forecast returns)
 - Tactical Asset Allocation models

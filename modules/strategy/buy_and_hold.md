@@ -1,3 +1,6 @@
+<!--
+NOTE: This document describes the legacy/static buy-and-hold engine. Pending update to reflect the new unified engine, helpers, metadata utilities, and BnHVecResult outputs as of August 2025.
+-->
 # 🧠 Buy-and-Hold Strategy Engine
 
 ---
@@ -8,7 +11,7 @@ This module implements a clean and reusable engine for **Buy-and-Hold strategies
 
 - Single asset
 - Multi-asset portfolios with fixed initial weights
-- Cross-asset or intra-class ETF strategies
+- Cross-asset or intra-class ETF strategies (Future enhancement)
 
 The logic is intentionally minimalistic — no rebalancing, no dynamic allocation — to serve as a **benchmark** for evaluating more complex strategies.
 
@@ -98,6 +101,5 @@ Optional tracking of **real returns** allows for inflation-adjusted performance 
 In future modules:
 - Add rebalancing strategies (periodic, threshold-based)
 - Integrate tax assumptions
-- Support for partial investment (non-fully allocated capital)
-- Cash drag and liquidity constraints
+- Liquidity constraints
 

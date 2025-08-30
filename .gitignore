@@ -2,6 +2,8 @@
 temp/
 analysis/
 tools/drafts/
+tools/AI_prompts/
+
 .DS_Store
 # Byte-compiled / optimized / DLL files
 __pycache__/

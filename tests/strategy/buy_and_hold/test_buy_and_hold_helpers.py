@@ -1,0 +1,607 @@
+"""
+Test suite for buy_and_hold_helpers.py.
+
+This file provides direct, granular, and independent tests for all core helper functions used in the buy-and-hold backtest engine. It covers:
+- Return strategy detection and validation
+- Input alignment and contract enforcement for single- and multi-asset cases
+- Return series extraction and error handling
+- All edge cases and error paths for helper logic
+
+These tests ensure that all input validation, alignment, and extraction logic is robust, reproducible, and independent of the top-level engine.
+
+Author: Fatima Ezzahra Jabiri
+Created: 2025-08-21
+Updated: 2025-08-30
+"""
+import pytest
+import sys
+import pandas as pd
+import numpy as np
+from src.strategy.buy_and_hold.helpers import (
+    detect_return_strategy,
+    validate_single_asset_columns,
+    extract_return_series,
+    STRATEGY_COLUMNS
+)
+from src.strategy.buy_and_hold.helpers import (
+    validate_and_align_single_asset_input,
+    validate_and_align_multi_asset_inputs
+)
+
+
+@pytest.fixture
+def sample_basic_returns():
+    """Create sample DataFrame with basic return strategy columns."""
+    dates = pd.date_range('2024-01-01', periods=3, freq='ME')
+    return pd.DataFrame({
+        'Price Monthly Return': [0.01, 0.02, 0.03],
+        'Price Index': [100, 102, 105],
+        'Real Price Index': [98, 99, 101],
+        'CPI': [1.0, 1.02, 1.03]
+    }, index=dates)
+
+@pytest.fixture
+def sample_accumulated_returns():
+    """Create sample DataFrame with accumulated return strategy columns."""
+    dates = pd.date_range('2024-01-01', periods=3, freq='ME')
+    return pd.DataFrame({
+        'Price Monthly Return': [0.01, 0.02, 0.03],
+        'Accumulated Dividends ($)': [0, 1, 2],
+        'Price+Div Nominal Wealth ($)': [100, 102, 105],
+        'CPI': [1.0, 1.02, 1.03]
+    }, index=dates)
+
+@pytest.fixture
+def sample_total_returns():
+    """Create sample DataFrame with total return strategy columns."""
+    dates = pd.date_range('2024-01-01', periods=3, freq='ME')
+    return pd.DataFrame({
+        'Total Monthly Return': [0.011, 0.022, 0.033],
+        'Total Return Index': [100, 102, 105],
+        'Real Total Return Index': [98, 99, 101],
+        'CPI': [1.0, 1.02, 1.03]
+    }, index=dates)
+
+def test_detect_return_strategy(
+    sample_basic_returns,
+    sample_accumulated_returns,
+    sample_total_returns
+):
+    """Test return strategy detection."""
+    # Test basic strategy detection
+    assert detect_return_strategy(sample_basic_returns) == 'basic'
+    
+    # Test accumulated strategy detection
+    assert detect_return_strategy(sample_accumulated_returns) == 'accumulated'
+    
+    # Test total return strategy detection
+    assert detect_return_strategy(sample_total_returns) == 'total_return'
+    
+    # Test strategy precedence (should return most complete strategy)
+    combined_df = sample_total_returns.copy()
+    combined_df['Price Monthly Return'] = 0.01
+    combined_df['Price Index'] = 100
+    assert detect_return_strategy(combined_df) == 'total_return'
+    
+    # Test invalid input
+    invalid_df = pd.DataFrame({'Wrong Column': [1, 2, 3]})
+    with pytest.raises(ValueError, match="No valid return strategy detected"):
+        detect_return_strategy(invalid_df)
+
+def test_detect_return_strategy_no_false_positive_on_substring():
+    """Test detection logic does not have false positives on substrings."""
+    # Column 'Pricey' should not match 'Price Monthly Return'
+    df = pd.DataFrame({'Pricey': [0.01, 0.02, 0.03]}, index=pd.date_range('2024-01-01', periods=3, freq='ME'))
+    with pytest.raises(ValueError, match="No valid return strategy detected"):
+        detect_return_strategy(df)
+    # Column 'TotalReturn' should not match 'Total Monthly Return'
+    df2 = pd.DataFrame({'TotalReturn': [0.01, 0.02, 0.03]}, index=pd.date_range('2024-01-01', periods=3, freq='ME'))
+    with pytest.raises(ValueError, match="No valid return strategy detected"):
+        detect_return_strategy(df2)
+
+def test_validate_single_asset_columns(
+    sample_basic_returns,
+    sample_accumulated_returns,
+    sample_total_returns
+):
+    """Test column validation for each strategy."""
+    # Test basic strategy validation
+    is_valid, missing = validate_single_asset_columns(
+        sample_basic_returns, 'basic'
+    )
+    assert is_valid
+    assert not missing
+    
+    # Test accumulated strategy validation
+    is_valid, missing = validate_single_asset_columns(
+        sample_accumulated_returns, 'accumulated'
+    )
+    assert is_valid
+    assert not missing
+    
+    # Test total return strategy validation
+    is_valid, missing = validate_single_asset_columns(
+        sample_total_returns, 'total_return'
+    )
+    assert is_valid
+    assert not missing
+    
+    # Test with missing columns
+    incomplete_df = sample_basic_returns.drop(columns=['Price Index'])
+    is_valid, missing = validate_single_asset_columns(
+        incomplete_df, 'basic'
+    )
+    assert not is_valid
+    assert 'Price Index' in missing
+    
+    # Test with require_real=True
+    is_valid, missing = validate_single_asset_columns(
+        incomplete_df, 'basic', require_real=True
+    )
+    assert not is_valid
+    # Only columns in STRATEGY_COLUMNS['equity']['basic']['required'] and ['optional'] with 'Real' in name are checked
+    assert 'Price-Only Real Wealth ($)' in missing
+    
+    # Test invalid strategy
+    with pytest.raises(ValueError, match="Unknown strategy"):
+        validate_single_asset_columns(sample_basic_returns, 'invalid')
+
+def test_extract_return_series(
+
+    sample_basic_returns,
+    sample_accumulated_returns,
+    sample_total_returns
+):
+    """Test return series extraction."""
+    # Test basic returns
+    basic_rets = extract_return_series(sample_basic_returns, 'basic')
+    assert isinstance(basic_rets, pd.Series)
+    assert len(basic_rets) == 3
+    np.testing.assert_array_almost_equal(
+        basic_rets.values,
+        sample_basic_returns['Price Monthly Return'].values
+    )
+    
+    # Test accumulated returns (should combine price and principal)
+    acc_rets = extract_return_series(sample_accumulated_returns, 'accumulated')
+    expected_acc = (
+        sample_accumulated_returns['Price Monthly Return']
+    )
+    np.testing.assert_array_almost_equal(
+        acc_rets.values,
+        expected_acc.values
+    )
+    
+    # Test total returns
+    total_rets = extract_return_series(sample_total_returns, 'total_return')
+    np.testing.assert_array_almost_equal(
+        total_rets.values,
+        sample_total_returns['Total Monthly Return'].values
+    )
+    
+    # Test auto-detection
+    auto_rets = extract_return_series(sample_total_returns)
+    assert isinstance(auto_rets, pd.Series)
+    np.testing.assert_array_almost_equal(
+        auto_rets.values,
+        sample_total_returns['Total Monthly Return'].values
+    )
+    
+    # Test real returns
+    real_rets = extract_return_series(
+        sample_total_returns,
+        'total_return',
+        real_returns=True
+    )
+    assert isinstance(real_rets, pd.Series)
+    # Verify real return calculation
+    nominal_rets = sample_total_returns['Total Monthly Return']
+    cpi = sample_total_returns['CPI']
+    cpi_factor = cpi / cpi.shift(1)
+    expected_real = (1 + nominal_rets) / cpi_factor.fillna(1) - 1
+    np.testing.assert_array_almost_equal(
+        real_rets.values[1:],  # Skip first value due to CPI shift
+        expected_real.values[1:]
+    )
+    
+    # Test Series input
+    series_input = pd.Series([0.01, 0.02, 0.03], name='Returns')
+    series_rets = extract_return_series(series_input)
+    assert isinstance(series_rets, pd.Series)
+    assert series_rets.name == 'Returns'
+    
+    # Test invalid input
+    with pytest.raises(ValueError, match="Missing required columns|No valid return strategy detected"):
+        extract_return_series(pd.DataFrame({'Wrong': [1, 2, 3]}))
+
+
+def test_compute_yields_single_and_multi_asset():
+    """Test _compute_yields for both single-asset and multi-asset cases."""
+    from src.strategy.buy_and_hold.helpers import _compute_yields
+    # Single-asset case
+    idx = pd.date_range('2024-01-01', periods=3, freq='ME')
+    principal = pd.Series([100, 101, 102], index=idx, name='Principal')
+    sleeve = pd.Series([100, 102, 105], index=idx, name='Sleeve')
+    # Simulate cashflow as diff of accumulated
+    accumulated = pd.Series([0, 1, 2], index=idx, name='Accum')
+    cashflow = accumulated.diff().fillna(0)
+    # Single-asset: weights/drifted_weights = None
+    per_asset_yield, portfolio_yield = _compute_yields(
+        principal, sleeve, cashflow, None, None, yield_basis="sleeve"
+    )
+    # Should return 1-col DataFrame and Series
+    assert isinstance(per_asset_yield, pd.DataFrame)
+    assert per_asset_yield.shape[1] == 1
+    assert isinstance(portfolio_yield, pd.Series)
+    # Portfolio yield should equal per-asset yield
+    np.testing.assert_array_almost_equal(
+        per_asset_yield.iloc[:, 0].values, portfolio_yield.values
+    )
+
+    # Multi-asset case
+    principal_df = pd.DataFrame({
+        'A': [100, 101, 102],
+        'B': [200, 202, 205]
+    }, index=idx)
+    sleeve_df = pd.DataFrame({
+        'A': [100, 102, 105],
+        'B': [200, 203, 207]
+    }, index=idx)
+    cashflow_df = pd.DataFrame({
+        'A': [0, 1, 1],
+        'B': [0, 2, 2]
+    }, index=idx)
+    drifted_weights = pd.DataFrame({
+        'A': [0.5, 0.5, 0.5],
+        'B': [0.5, 0.5, 0.5]
+    }, index=idx)
+    weights_aligned = pd.Series({'A': 0.5, 'B': 0.5})
+    per_asset_yield2, portfolio_yield2 = _compute_yields(
+        principal_df, sleeve_df, cashflow_df, drifted_weights, weights_aligned, yield_basis="sleeve"
+    )
+    # Should return 2-col DataFrame and Series
+    assert isinstance(per_asset_yield2, pd.DataFrame)
+    assert per_asset_yield2.shape[1] == 2
+    assert isinstance(portfolio_yield2, pd.Series)
+    # Portfolio yield should be weighted sum of per-asset yields
+    expected_portfolio_yield = (per_asset_yield2 * drifted_weights.shift(1).fillna(weights_aligned)).sum(axis=1)
+    np.testing.assert_array_almost_equal(
+        portfolio_yield2.values, expected_portfolio_yield.values
+    )
+
+
+def test_compute_real_wealth_path_all_cases():
+    """Test compute_real_wealth_path for all supported cases and error handling."""
+    from src.strategy.buy_and_hold.helpers import compute_real_wealth_path
+    idx = pd.date_range('2024-01-31', periods=3, freq='ME')
+    # --- total_return/basic (single-asset) ---
+    nominal_wealth = pd.Series([100, 110, 120], index=idx, name='Wealth ($100)')
+    cpi = pd.Series([1.0, 1.05, 1.10], index=idx, name='CPI')
+    # start base
+    real_wealth, base_date, cpi_source = compute_real_wealth_path(nominal_wealth, cpi, real_base="start", strategy="total_return")
+    expected = nominal_wealth / (cpi / cpi.iloc[0])
+    np.testing.assert_allclose(real_wealth.values, expected.values)
+    assert base_date == idx[0]
+    assert cpi_source == "DataFrame Column"
+    # end base
+    real_wealth2, base_date2, _ = compute_real_wealth_path(nominal_wealth, cpi, real_base="end", strategy="basic")
+    expected2 = nominal_wealth / (cpi / cpi.iloc[-1])
+    np.testing.assert_allclose(real_wealth2.values, expected2.values)
+    assert base_date2 == idx[-1]
+    # custom date base (pass as string)
+    real_wealth3, base_date3, _ = compute_real_wealth_path(nominal_wealth, cpi, real_base=str(idx[1]), strategy="total_return")
+    expected3 = nominal_wealth / (cpi / cpi.iloc[1])
+    np.testing.assert_allclose(real_wealth3.values, expected3.values)
+    assert base_date3 == idx[1]
+
+    # --- accumulated (single-asset) ---
+    principal_path = pd.Series([100, 105, 110], index=idx)
+    acc_cashflow = pd.Series([0, 2, 4], index=idx)
+    # real wealth = (principal/CPI_factor) + (accum/CPI_factor)
+    real_wealth_acc, _, _ = compute_real_wealth_path(
+        nominal_wealth, cpi, real_base="start", principal_path=principal_path, accumulated_component=acc_cashflow, strategy="accumulated"
+    )
+    cpi_factor = cpi / cpi.iloc[0]
+    expected_acc = (principal_path / cpi_factor) + (acc_cashflow / cpi_factor)
+    np.testing.assert_allclose(real_wealth_acc.values, expected_acc.values)
+
+    # --- multi-asset (DataFrame input) ---
+    nominal_wealth_df = pd.DataFrame({
+        'A': [100, 110, 120],
+        'B': [200, 210, 220]
+    }, index=idx)
+    real_wealth_df, _, _ = compute_real_wealth_path(nominal_wealth_df, cpi, real_base="start", strategy="total_return")
+    expected_df = nominal_wealth_df.divide(cpi / cpi.iloc[0], axis=0)
+    np.testing.assert_allclose(real_wealth_df.values, expected_df.values)
+
+    # --- error cases ---
+    # No CPI
+    with pytest.raises(ValueError, match="CPI series must be provided"):
+        compute_real_wealth_path(nominal_wealth, None)
+    # NaN in CPI
+    cpi_nan = cpi.copy()
+    cpi_nan.iloc[1] = np.nan
+    with pytest.raises(ValueError, match="CPI series has missing values"):
+        compute_real_wealth_path(nominal_wealth, cpi_nan)
+    # Non-positive CPI
+    cpi_neg = cpi.copy()
+    cpi_neg.iloc[1] = 0.0
+    with pytest.raises(ValueError, match="CPI values must be positive"):
+        compute_real_wealth_path(nominal_wealth, cpi_neg)
+    # Invalid real_base
+    with pytest.raises(ValueError, match="Invalid real_base"):
+        compute_real_wealth_path(nominal_wealth, cpi, real_base=123)
+    # real_base date not found
+    with pytest.raises(ValueError, match="Invalid real_base: 2023-12-31"):
+        compute_real_wealth_path(nominal_wealth, cpi, real_base="2023-12-31")
+
+
+# === Multi-Asset Input Validation: Invalid Cases ===
+
+
+def test_validate_and_align_multi_asset_inputs_invalid_cases():
+    idx = pd.date_range('2024-01-31', periods=3, freq='ME')
+    # 1. DataFrame with random, non-contract columns (multi-asset)
+    # Skipped: semantic contract is not enforced at this layer yet
+
+    # 2. DataFrame with some, but not all, required columns for a multi-asset strategy
+    # Skipped: semantic contract is not enforced at this layer yet (future enhancement)
+    # df_missing = pd.DataFrame({'Asset1 Return': [0.01,0.02,0.03], 'Asset2 Index': [100,101,102]}, index=idx)
+    # weights2 = pd.Series([0.5, 0.5], index=['Asset1 Return', 'Asset2 Index'])
+    # with pytest.raises(ValueError):
+    #     validate_and_align_multi_asset_inputs(df_missing, weights2)
+
+    # 3. DataFrame with inconsistent columns across assets
+    # Skipped: semantic contract is not enforced at this layer yet (future enhancement)
+    # df_inconsistent = pd.DataFrame({
+    #     'Asset1 Return': [0.01,0.02,0.03],
+    #     'Asset1 Index': [100,101,102],
+    #     'Asset2 Return': [0.02,0.01,0.03]
+    # }, index=idx)
+    # weights3 = pd.Series([1/3, 1/3, 1/3], index=['Asset1 Return', 'Asset1 Index', 'Asset2 Return'])
+    # with pytest.raises(ValueError):
+    #     validate_and_align_multi_asset_inputs(df_inconsistent, weights3)
+
+    # 4. DataFrame with duplicate or ambiguous asset names
+    # Skipped: semantic contract is not enforced at this layer yet (future enhancement)
+    # df_dup = pd.DataFrame(np.random.randn(3,2), columns=['Asset', 'Asset'], index=idx)
+    # weights_dup = pd.Series([0.5, 0.5], index=['Asset', 'Asset'])
+    # with pytest.raises(ValueError):
+    #     validate_and_align_multi_asset_inputs(df_dup, weights_dup)
+
+    # 5. DataFrame with correct columns but non-DatetimeIndex
+    df_non_dt = pd.DataFrame({'A': [0.01,0.02,0.03], 'B': [0.02,0.01,0.03]}, index=[1,2,3])
+    weights4 = pd.Series([0.5, 0.5], index=['A', 'B'])
+    with pytest.raises(TypeError):
+        validate_and_align_multi_asset_inputs(df_non_dt, weights4)
+
+    # 6. DataFrame with correct columns but empty (no rows)
+    df_empty = pd.DataFrame({'A': [], 'B': []}, index=pd.DatetimeIndex([]))
+    weights5 = pd.Series([0.5, 0.5], index=['A', 'B'])
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_empty, weights5)
+
+    # 7. DataFrame with NaNs in required columns (not just leading NaN)
+    df_nans = pd.DataFrame({'A': [0.01, np.nan, 0.03], 'B': [0.02, 0.01, 0.03]}, index=idx)
+    weights6 = pd.Series([0.5, 0.5], index=['A', 'B'])
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_nans, weights6)
+
+    # 8. DataFrame with correct columns but index not at required frequency (e.g., daily)
+    idx_daily = pd.date_range('2024-01-01', periods=3, freq='D')
+    df_daily = pd.DataFrame({'A': [0.01,0.02,0.03], 'B': [0.02,0.01,0.03]}, index=idx_daily)
+    weights7 = pd.Series([0.5, 0.5], index=['A', 'B'])
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_daily, weights7)
+
+    # 9. Weights do not sum to 1
+    df_valid = pd.DataFrame({'A': [0.01,0.02,0.03], 'B': [0.02,0.01,0.03]}, index=idx)
+    weights8 = pd.Series([0.6, 0.5], index=['A', 'B'])
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_valid, weights8)
+
+    # 10. Weights missing value for an asset
+    weights9 = pd.Series([1.0], index=['A'])
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_valid, weights9)
+
+    # 11. Cashflows DataFrame with index mismatch
+    cashflows_bad_idx = pd.DataFrame({'A': [0,0,0], 'B': [0,0,0]}, index=idx_daily)
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_valid, weights4, cashflows_df=cashflows_bad_idx)
+
+    # 12. Cashflows DataFrame with columns mismatch
+    cashflows_bad_cols = pd.DataFrame({'A': [0,0,0], 'C': [0,0,0]}, index=idx)
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_valid, weights4, cashflows_df=cashflows_bad_cols)
+
+    # 13. Cashflows DataFrame with NaNs
+    cashflows_nans = pd.DataFrame({'A': [0, np.nan, 0], 'B': [0,0,0]}, index=idx)
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_valid, weights4, cashflows_df=cashflows_nans)
+
+    # 14. CPI series with index mismatch
+    cpi_bad_idx = pd.Series([1.0,1.01,1.02], index=idx_daily)
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_valid, weights4, cpi_series=cpi_bad_idx)
+
+    # 15. CPI series with NaNs
+    cpi_nans = pd.Series([1.0, np.nan, 1.02], index=idx)
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_valid, weights4, cpi_series=cpi_nans)
+
+    # 16. CPI series with non-positive values
+    cpi_nonpos = pd.Series([1.0, 0.0, 1.02], index=idx)
+    with pytest.raises(ValueError):
+        validate_and_align_multi_asset_inputs(df_valid, weights4, cpi_series=cpi_nonpos)
+
+
+# === Single-Asset Input Validation: Invalid Cases ===
+def test_validate_and_align_single_asset_input_invalid_cases():
+    idx = pd.date_range('2024-01-31', periods=3, freq='ME')
+
+    # === The following tests check for semantic contract (required column names),
+    # which is enforced at the engine level, not in the helper. These are commented out
+    # and retained as future enhancements if semantic contract is added to the helper.
+    #
+    # # 1. DataFrame with random, non-contract columns
+    # df_random = pd.DataFrame({'Random': [1, 2, 3]}, index=idx)
+    # with pytest.raises(ValueError):
+    #     validate_and_align_single_asset_input(df_random)
+
+    # # 4. DataFrame with wrong column names
+    # df2 = pd.DataFrame({'Price': [100, 101, 102], 'Return': [0.01, 0.02, 0.03]}, index=idx)
+    # with pytest.raises(ValueError):
+    #     validate_and_align_single_asset_input(df2)
+
+    # 2. Empty DataFrame
+    with pytest.raises(ValueError):
+        validate_and_align_single_asset_input(pd.DataFrame())
+
+    # 3. Series without datetime index
+    s = pd.Series([0.01, 0.02, 0.03])
+    with pytest.raises(ValueError):
+        validate_and_align_single_asset_input(s)
+
+    # 5. DataFrame with non-month-end index
+    idx_daily = pd.date_range('2024-01-01', periods=3, freq='D')
+    df_daily = pd.DataFrame({'Price Monthly Return': [0.01, 0.02, 0.03]}, index=idx_daily)
+    with pytest.raises(ValueError):
+        validate_and_align_single_asset_input(df_daily)
+
+    # 6. DataFrame with NaNs in main return column (not just leading NaN)
+    df_nans = pd.DataFrame({'Price Monthly Return': [0.01, np.nan, 0.03], 'Price Index': [100, 101, 102]}, index=idx)
+    with pytest.raises(ValueError):
+        validate_and_align_single_asset_input(df_nans)
+
+    # 7. DataFrame with NaNs in other float columns
+    df_nans2 = pd.DataFrame({'Price Monthly Return': [0.01, 0.02, 0.03], 'Price Index': [100, np.nan, 102]}, index=idx)
+    with pytest.raises(ValueError):
+        validate_and_align_single_asset_input(df_nans2)
+
+    # 8. real_returns=True but no CPI
+    df_valid = pd.DataFrame({'Price Monthly Return': [0.01, 0.02, 0.03], 'Price Index': [100, 101, 102]}, index=idx)
+    with pytest.raises(ValueError):
+        validate_and_align_single_asset_input(df_valid, real_returns=True)
+
+
+
+
+# Place the test at the top level, with all setup and assertions inside
+def test_compute_summary_layers_multi():
+    """Test compute_summary_layers_multi for multi-asset result dicts, both accumulated and non-accumulated."""
+    from src.strategy.buy_and_hold.helpers import compute_summary_layers_multi
+    idx = pd.date_range('2024-01-31', periods=3, freq='ME')
+    # Nominal wealth path (portfolio)
+    wealth = pd.Series([100, 110, 120], index=idx, name='Wealth ($100)')
+    # Principal and cashflow for accumulated
+    principal = pd.Series([100, 105, 110], index=idx)
+    acc_cashflow = pd.Series([0, 2, 4], index=idx)
+    # CPI for real returns
+    cpi = pd.Series([1.0, 1.05, 1.10], index=idx, name='CPI')
+
+    # --- Accumulated strategy ---
+    md = {
+        "Strategy": "accumulated",
+        "Asset Type": "equity"
+    }
+    result_dict = {
+        "Wealth Path": wealth,
+        "Principal Path": principal,
+        "Accumulated Cashflow": acc_cashflow,
+        "Metadata": md
+    }
+    # Test with real_returns True
+    layers = compute_summary_layers_multi(result_dict, cpi_used=cpi, real_returns=True, real_base="start")
+    assert "Real Wealth ($)" in layers
+    assert "Real Monthly Return" in layers
+    assert "Period Cashflow ($)" in layers
+    assert "Nominal Income Yield" in layers
+    assert "Real Income Yield" in layers
+    np.testing.assert_allclose(layers["Period Cashflow ($)"].values, [0, 2, 2])
+    np.testing.assert_allclose(layers["Nominal Income Yield"].values, [0, 2/105, 2/110])
+    # Test with real_returns False
+    layers_nom = compute_summary_layers_multi(result_dict, cpi_used=None, real_returns=False, real_base="start")
+    assert "Real Wealth ($)" not in layers_nom
+    assert "Period Cashflow ($)" in layers_nom
+    assert "Nominal Income Yield" in layers_nom
+
+    # --- Non-accumulated strategy (e.g., total_return) ---
+    md_tr = {
+        "Strategy": "total_return",
+        "Asset Type": "equity"
+    }
+    result_dict_tr = {
+        "Wealth Path": wealth,
+        "Metadata": md_tr
+    }
+    # With real_returns True
+    layers_tr = compute_summary_layers_multi(result_dict_tr, cpi_used=cpi, real_returns=True, real_base="start")
+    assert "Real Wealth ($)" in layers_tr
+    assert "Real Monthly Return" in layers_tr
+    assert "Period Cashflow ($)" not in layers_tr
+    assert "Nominal Income Yield" not in layers_tr
+    assert "Real Income Yield" not in layers_tr
+    # With real_returns False
+    layers_tr_nom = compute_summary_layers_multi(result_dict_tr, cpi_used=None, real_returns=False, real_base="start")
+    assert "Real Wealth ($)" not in layers_tr_nom
+    assert "Period Cashflow ($)" not in layers_tr_nom
+
+
+# === Direct test for compute_summary_layers_single ===
+def test_compute_summary_layers_single():
+    """Test compute_summary_layers_single for single-asset result dicts, both accumulated and non-accumulated."""
+    from src.strategy.buy_and_hold.helpers import compute_summary_layers_single
+    idx = pd.date_range('2024-01-31', periods=3, freq='ME')
+    # Nominal wealth path (single asset)
+    wealth = pd.Series([100, 110, 120], index=idx, name='Wealth ($100)')
+    # Returns
+    rets = pd.Series([0.01, 0.02, 0.03], index=idx, name='Returns')
+    # Principal and cashflow for accumulated
+    principal = pd.Series([100, 105, 110], index=idx)
+    acc_cashflow = pd.Series([0, 2, 4], index=idx)
+    # CPI for real returns
+    cpi = pd.Series([1.0, 1.05, 1.10], index=idx, name='CPI')
+
+    # --- Accumulated strategy ---
+    strategy = "accumulated"
+    asset_type = "equity"
+    layers = compute_summary_layers_single(
+        wealth, rets, real_returns=True, real_base="start", cpi_used=cpi,
+        strategy=strategy, asset_type=asset_type, principal_path=principal, acc_cashflow=acc_cashflow
+    )
+    assert "Real Wealth ($)" in layers
+    assert "Real Monthly Return" in layers
+    assert "Period Cashflow ($)" in layers
+    assert "Nominal Dividend Yield" in layers
+    assert "Real Dividend Yield" in layers
+    # Check values
+    np.testing.assert_allclose(layers["Period Cashflow ($)"].values, [0, 2, 2])
+    np.testing.assert_allclose(layers["Nominal Dividend Yield"].values, [0, 2/105, 2/110])
+    # Test with real_returns False
+    layers_nom = compute_summary_layers_single(
+        wealth, rets, real_returns=False, real_base="start", cpi_used=None,
+        strategy=strategy, asset_type=asset_type, principal_path=principal, acc_cashflow=acc_cashflow
+    )
+    assert "Real Wealth ($)" not in layers_nom
+    assert "Period Cashflow ($)" in layers_nom
+    assert "Nominal Dividend Yield" in layers_nom
+
+    # --- Non-accumulated strategy (e.g., total_return) ---
+    strategy_tr = "total_return"
+    layers_tr = compute_summary_layers_single(
+        wealth, rets, real_returns=True, real_base="start", cpi_used=cpi,
+        strategy=strategy_tr, asset_type=asset_type
+    )
+    assert "Real Wealth ($)" in layers_tr
+    assert "Real Monthly Return" in layers_tr
+    assert "Period Cashflow ($)" not in layers_tr
+    assert "Nominal Dividend Yield" not in layers_tr
+    assert "Real Dividend Yield" not in layers_tr
+    # With real_returns False
+    layers_tr_nom = compute_summary_layers_single(
+        wealth, rets, real_returns=False, real_base="start", cpi_used=None,
+        strategy=strategy_tr, asset_type=asset_type
+    )
+    assert "Real Wealth ($)" not in layers_tr_nom
+    assert "Period Cashflow ($)" not in layers_tr_nom

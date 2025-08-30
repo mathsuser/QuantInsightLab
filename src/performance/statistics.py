@@ -152,7 +152,7 @@ def cvar_historic(r, level=5):
         raise TypeError("Expected r to be a Series or DataFrame")
 
 # Single asset summary stats
-def single_asset_backtest_summary(df, asset_label="", return_col="Monthly Return", wealth_col="Nominal Wealth", riskfree_rate = 0.03, start_date=None, end_date=None):
+def single_asset_backtest_summary(df, asset_label="", return_col="Monthly Return", wealth_col="Nominal Wealth", riskfree_rate = 0.03, start_date=None, end_date=None, periods_per_year=12):
     """
     Computes summary stats for a single asset over a given time window.
     Uses nominal returns for Sharpe, volatility, drawdowns, etc.
@@ -164,6 +164,8 @@ def single_asset_backtest_summary(df, asset_label="", return_col="Monthly Return
         wealth_col (str): Name of the column with nominal wealth path.
         start_date (str or pd.Timestamp): Optional start date for lookback.
         end_date (str or pd.Timestamp): Optional end date for lookback.
+        riskfree_rate (float): Annual risk-free rate for Sharpe ratio calculation.
+        periods_per_year (int): Number of return periods per year (default: 12 for monthly).
 
     Returns:
         dict: Summary statistics for the asset.
@@ -177,9 +179,9 @@ def single_asset_backtest_summary(df, asset_label="", return_col="Monthly Return
     returns = df[return_col].dropna()
     wealth = df[wealth_col].dropna()
 
-    cagr = calculate_cagr(returns, periods_per_year=12)
-    vol = calculate_volatility(returns, periods_per_year=12)
-    sharpe = sharpe_ratio(returns, riskfree_rate, periods_per_year=12)
+    cagr = calculate_cagr(returns, periods_per_year=periods_per_year)
+    vol = calculate_volatility(returns, periods_per_year=periods_per_year)
+    sharpe = sharpe_ratio(returns, riskfree_rate, periods_per_year=periods_per_year)
     skew = skewness(returns)
     kurt = kurtosis(returns)
     var = var_historic(returns, level=5)
