@@ -7,7 +7,7 @@ from src.shared.data_loader import create_metadata, save_metadata
 
 def test_create_metadata_basic():
     # Create a simple returns DataFrame
-    dates = pd.date_range(start="2020-01-31", periods=3, freq="M")
+    dates = pd.date_range(start="2020-01-31", periods=3, freq="ME")
     df = pd.DataFrame({
         "BTC": [0.1, 0.2, 0.15],
         "AAPL": [0.05, 0.07, 0.06]
@@ -57,7 +57,7 @@ def test_save_metadata(tmp_path):
 
 def test_create_and_save_metadata(tmp_path):
     # Create a sample returns DataFrame
-    dates = pd.date_range(start="2021-01-31", periods=2, freq="M")
+    dates = pd.date_range(start="2021-01-31", periods=2, freq="ME")
     df = pd.DataFrame({
         "SP500": [0.03, 0.04],
         "GOLD": [0.01, -0.02]

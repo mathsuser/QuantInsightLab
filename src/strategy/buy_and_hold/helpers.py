@@ -5,6 +5,7 @@ Helpers for buy-and-hold backtest engine: input validation, alignment, wealth/yi
 
 from typing import Optional, Dict
 import pandas as pd
+pd.set_option('future.no_silent_downcasting', True)
 import numpy as np
 
 # === Input Validation & Alignment ===
@@ -359,7 +360,7 @@ def _compute_yields(principal_df, sleeves_df, cashflows_df, drifted_weights, wei
         cashflows_df.columns = ["Asset"]
 
     denom = sleeves_df.shift(1) if yield_basis == "sleeve" else principal_df.shift(1)
-    per_asset_yield = cashflows_df.divide(denom).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    per_asset_yield = cashflows_df.divide(denom).replace([np.inf, -np.inf], np.nan).fillna(0.0).infer_objects(copy=False)
 
     # Handle single-asset case: weights/drifted_weights may be None or scalars
     if drifted_weights is None:
@@ -394,7 +395,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Price-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Price Monthly Return', 'Accumulated Dividends ($)', 'Price+Div Nominal Wealth ($)'],
+            'required': ['Price Monthly Return', 'Accumulated Dividends ($)'],
             'optional': ['Price+Div Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -408,7 +409,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Accumulated Coupons ($)', 'Principal+Cpn Nominal Wealth ($)'],
+            'required': ['Principal Monthly Return', 'Accumulated Coupons ($)'],
             'optional': ['Principal+Cpn Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -422,7 +423,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Accumulated Interest ($)', 'Principal+Int Nominal Wealth ($)'],
+            'required': ['Principal Monthly Return', 'Accumulated Interest ($)'],
             'optional': ['Principal+Int Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -477,19 +478,34 @@ def detect_asset_type(df: pd.DataFrame) -> str:
         str: Asset type ('equity', 'fixed_income', 'cash')
     """
     columns = set(df.columns)
-    
+
     # Check for equity specific columns
     if 'Dividend' in columns or 'Price+Div' in str(columns):
         return 'equity'
-    
+
     # Check for fixed income specific columns
-    if 'Coupon' in str(columns) or 'Principal+Cpn' in str(columns):
+    if (
+        'Coupon' in str(columns)
+        or 'Principal+Cpn' in str(columns)
+        or 'Principal Monthly Return' in columns
+        or 'Principal Index' in columns
+        or 'Principal-Only Real Wealth ($)' in columns
+    ):
         return 'fixed_income'
-        
+
     # Check for cash specific columns
-    if 'Interest' in str(columns) or 'Principal+Int' in str(columns):
+    if (
+        'Interest' in str(columns)
+        or 'Principal+Int' in str(columns)
+        or (
+            'Principal Monthly Return' in columns
+            and 'Principal Index' in columns
+            and 'Principal-Only Real Wealth ($)' in columns
+            and 'CPI' in columns
+        )
+    ):
         return 'cash'
-        
+
     # Default to equity if no specific markers found
     return 'equity'
 # (TESTED)
@@ -701,7 +717,7 @@ def compute_summary_layers_single(
 
     # 2) Accumulated-specific diagnostics
     if (strategy or "").lower() == "accumulated" and principal_path is not None and acc_cashflow is not None:
-        period_cf = acc_cashflow.diff().fillna(0.0)
+        period_cf = acc_cashflow.diff().fillna(0.0).infer_objects(copy=False)
         layers["Period Cashflow ($)"] = period_cf
         layers[_nominal_yield_col(asset_type)] = safe_div(period_cf, principal_path)
 

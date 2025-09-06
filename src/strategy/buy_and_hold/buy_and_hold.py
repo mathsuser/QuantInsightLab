@@ -23,14 +23,22 @@ Dependencies:
     - src.strategy.metadata_utils (for metadata extraction and validation)
     - src.bnh_result (for buy-and-hold result handling)
 
+
+Future Enhancements:
+- Consider relaxing the validation logic for single-column Series input in `run_static_backtest` so that strategies like "basic" and "total_return" can accept a single return column (e.g., 'Total Monthly Return') and compute the wealth path, even if the paired index column is missing. This would make the function more user-friendly and robust for simple use cases and notebook workflows.
+- Add support for passing a real (inflation-adjusted) risk-free rate series to summary analytics, so that real-term Sharpe and excess return metrics use the correct real risk-free rate.
+
 ADD README.md path for the details 
 
 Author: Fatima Ezzahra Jabiri
 Created: 2025-06-04
-Updated: (DATE TO INSERT)
+Updated: 2025-09-06
 """
 import pandas as pd
 import numpy as np
+import pandas as pd
+from typing import Optional, Dict
+pd.set_option('future.no_silent_downcasting', True)
 from src.performance.statistics import single_asset_backtest_summary, summary_stats
 from .metadata_utils import build_universal_metadata
 from .bnh_result import BnHVecResult
@@ -48,7 +56,7 @@ from .helpers import (
     compute_summary_layers_multi,
 )
 
-
+# removed 'Price+Div Nominal Wealth ($)'
 # Dictionary of required columns per strategy and asset type
 # Is STRATEGY_COLUMNS used below in any of the modules? If NO, remove! 
 STRATEGY_COLUMNS = {
@@ -58,7 +66,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Price-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Price Monthly Return', 'Accumulated Dividends ($)', 'Price+Div Nominal Wealth ($)'],
+            'required': ['Price Monthly Return', 'Accumulated Dividends ($)'],
             'optional': ['Price+Div Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -72,7 +80,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Accumulated Coupons ($)', 'Principal+Cpn Nominal Wealth ($)'],
+            'required': ['Principal Monthly Return', 'Accumulated Coupons ($)'], # removed 'Principal+Cpn Nominal Wealth ($)'
             'optional': ['Principal+Cpn Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -86,7 +94,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Accumulated Interest ($)', 'Principal+Int Nominal Wealth ($)'],
+            'required': ['Principal Monthly Return', 'Accumulated Interest ($)'],  # removed 'Principal+Int Nominal Wealth ($)'
             'optional': ['Principal+Int Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -140,7 +148,7 @@ def _run_single_asset_accumulated_strategy(
     principal_df = principal_path.to_frame(name="Asset")
     sleeves_df = wealth.to_frame(name="Asset")
     # Period cashflow: diff of accumulated
-    period_cashflow = acc_cashflow.diff().fillna(0.0).to_frame(name="Asset")
+    period_cashflow = acc_cashflow.diff().fillna(0.0).infer_objects(copy=False).to_frame(name="Asset")
     # Drifted weights: always 1.0 for single asset
     drifted_weights = 1.0
     weights_aligned = 1.0
@@ -369,6 +377,10 @@ def run_static_backtest(
     cpi_series=None,
     cashflows_df=None,
     yield_basis: str = "sleeve",
+    rf_series: Optional[pd.Series] = None,
+    riskfree_rate: float = 0.03,
+    periods_per_year: int = 12,
+    var_alpha: float = 0.05
 ):
     """
     Unified static buy-and-hold backtest engine (v3).
@@ -383,6 +395,7 @@ def run_static_backtest(
     """
     import warnings
     import pandas as pd
+
 
     # Normalize user-provided strings early
     chosen_strategy = strategy.strip().lower() if strategy else "total_return"
@@ -428,7 +441,7 @@ def run_static_backtest(
 
         # 3) Build metadata (once); attach portfolio-level context
         portfolio_label = asset_label or "Portfolio"
-        periods_per_year = 12  # monthly convention
+    
         # light/cheap proxy to show something in metadata without recomputation
         try:
             portfolio_returns = returns_df @ weights_aligned
@@ -548,16 +561,20 @@ def run_static_backtest(
             port_label = asset_label or "Portfolio"
             result["Summary"] = summary_stats(
                 nominal_ret.to_frame(name=port_label),
-                riskfree_rate=0.03,             # keep consistent with your function's default; parameterize later if needed
-                periods_per_year=periods_per_year             # monthly convention
+                riskfree_rate=riskfree_rate,
+                rf_series=rf_series,
+                periods_per_year=periods_per_year,
+                var_alpha=var_alpha
             )
 
             # Optional: also include a real-terms metrics table when available
             if real_returns and "Real Monthly Return" in layers:
                 result["Summary (Real)"] = summary_stats(
                     layers["Real Monthly Return"].to_frame(name=f"{port_label} (Real)"),
-                    riskfree_rate=0.03,
-                    periods_per_year=periods_per_year
+                    riskfree_rate=riskfree_rate,
+                    rf_series=rf_series,
+                    periods_per_year=periods_per_year,
+                    var_alpha=var_alpha
                 )
                 
         return result
@@ -715,6 +732,7 @@ def run_static_backtest(
         
         
         summary_df = pd.DataFrame({k: v for k, v in summary_dict.items() if v is not None})
+
         result["Summary"] = single_asset_backtest_summary(
             summary_df,
             asset_label=asset_label,
@@ -722,7 +740,9 @@ def run_static_backtest(
             wealth_col="Nominal Wealth ($)",
             start_date=start_date,
             end_date=end_date,
-            periods_per_year=12,
+            riskfree_rate=riskfree_rate,
+            rf_series=rf_series,
+            periods_per_year=periods_per_year,
         )
 
     # 6) Enhanced metadata (single-asset) via universal builder
@@ -740,7 +760,7 @@ def run_static_backtest(
         cpi_used=(cpi_used if real_returns else None) if "cpi_used" in locals() else None,
         start_date=start_date,
         end_date=end_date,
-        periods_per_year=12,
+        periods_per_year=periods_per_year
     )
 
     if detected_strategy == "accumulated":
