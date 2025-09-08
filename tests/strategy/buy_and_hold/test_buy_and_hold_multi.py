@@ -1,5 +1,8 @@
 """
+
 Test suite for multi-asset buy-and-hold engine and helpers.
+
+Pending: Test for accumulated cashflow reset logic (multi-asset) is present but currently fails due to a mismatch in the last period's portfolio wealth calculation. The difference is likely due to anchor padding or period alignment in the engine logic. Debugging and alignment with engine output is needed before enabling this test for CI.
 
 This file provides direct, independent, and walkthrough-style tests for all multi-asset logic in the buy-and-hold backtest engine. It covers:
 - Multi-asset sleeve and accumulated strategies
@@ -10,7 +13,7 @@ This file provides direct, independent, and walkthrough-style tests for all mult
 These tests ensure robust, reproducible, and contract-driven validation of all multi-asset portfolio logic, including edge cases and summary outputs.
 
 Author: Fatima Ezzahra Jabiri
-Created: 2025-08-30
+Created: 2025-09-08
 """
 
 import numpy as np
@@ -404,3 +407,43 @@ def test_run_static_backtest_multi_asset_accumulated_real_returns():
         real_summary = result["Summary (Real)"]
         assert not real_summary.empty, "Real portfolio summary is empty"
 
+
+
+
+# --- TEST: Accumulated Strategy Cashflow Reset Logic (Multi-Asset) ---
+def test_run_static_backtest_multi_asset_accumulated_resets_cashflow():
+    # Simulate a slice from a larger dataset: accumulated cashflows start at nonzero values
+    dates = pd.date_range(start='2024-01-31', periods=3, freq='ME')
+    returns_df = pd.DataFrame({
+        'AssetA': [0.01, 0.02, 0.03],
+        'AssetB': [0.00, 0.01, 0.01]
+    }, index=dates)
+    # Accumulated cashflows start at 10 and 5, should be reset to [0, 1, 3] and [0, 0.5, 1.5]
+    cashflows_df = pd.DataFrame({
+        'AssetA': [10, 11, 13],
+        'AssetB': [5, 5.5, 6.5]
+    }, index=dates)
+    weights = pd.Series({'AssetA': 0.6, 'AssetB': 0.4})
+    initial_wealth = 1000.0
+    result = run_static_backtest(
+        returns_df,
+        weights=weights,
+        initial_wealth=initial_wealth,
+        strategy='accumulated',
+        cashflows_df=cashflows_df,
+        return_summary=True
+    )
+    # Principal path for each asset
+    expected_principal_A = initial_wealth * weights['AssetA'] * (1 + returns_df['AssetA']).cumprod().values
+    expected_principal_B = initial_wealth * weights['AssetB'] * (1 + returns_df['AssetB']).cumprod().values
+    # Accumulated cashflows should be reset to [0, 1, 3] and [0, 0.5, 1.5]
+    expected_cashflow_A = np.array([0, 1, 3])
+    expected_cashflow_B = np.array([0, 0.5, 1.5])
+    # Wealth per asset
+    expected_wealth_A = expected_principal_A + expected_cashflow_A
+    expected_wealth_B = expected_principal_B + expected_cashflow_B
+    # Portfolio wealth is sum of asset wealths
+    expected_portfolio_wealth = expected_wealth_A + expected_wealth_B
+    # The engine pads an anchor at the start, so prepend initial wealth
+    expected_portfolio_wealth = np.insert(expected_portfolio_wealth, 0, initial_wealth)
+    np.testing.assert_allclose(result['Wealth Path'].values, expected_portfolio_wealth, rtol=1e-6)

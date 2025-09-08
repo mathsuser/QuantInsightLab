@@ -17,12 +17,12 @@ Functions:
     - rolling_horizon_backtest: Fixed investment horizon, rolling start dates
 
 Author: Fatima Ezzahra Jabiri
-Date: 2025 - 06 - 05    
-    
-    """
+Date: 2025-06-05
+Updated: 2025-09-08
+"""
 
 import pandas as pd
-from strategy.buy_and_hold import run_static_backtest
+from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
 
 
 def multi_start_backtest(
@@ -47,10 +47,28 @@ def multi_start_backtest(
     """
     records = []
     for year in start_years:
-        start_date = f"{year}-01-01"
+        year_dates = df[df.index.year == year].index
+        if len(year_dates) == 0:
+            print(f"No data for year {year}")
+            continue
+        start_date = year_dates[0]
         try:
+            return_col = strategy_kwargs.pop("return_col", None)
+            df_to_use = df
+            if return_col is not None and return_col in df.columns:
+                df_to_use = df_to_use[return_col]
+                print(f"Using column '{return_col}' for backtest.")
+            else:
+                df_to_use = df
+
+            # Slice DataFrame for the period [start_date, end_date]
+            if isinstance(df_to_use, pd.DataFrame) or isinstance(df_to_use, pd.Series):
+                df_period = df_to_use[(df_to_use.index >= start_date) & (df_to_use.index <= end_date)]
+            else:
+                df_period = df_to_use
+
             result = backtest_strategy(
-                df,
+                df_period,
                 start_date=start_date,
                 end_date=end_date,
                 initial_wealth=initial_investment,
@@ -66,7 +84,8 @@ def multi_start_backtest(
                 summary["Final Real Wealth"] = result["Real Wealth Path"].iloc[-1]
             summary["Start Year"] = year
             records.append(summary.iloc[0])
-        except Exception:
+        except Exception as e:
+            print(f"Backtest failed for {year}: {e}")
             continue
     return pd.DataFrame(records).set_index("Start Year")
 
@@ -93,7 +112,7 @@ def rolling_horizon_backtest(
     results = []
     dates = df.index
     freq = pd.infer_freq(dates)
-    periods_per_year = 12 if freq and "M" in freq else 252 if freq and "D" in freq else 12
+    periods_per_year = 12 if freq and "ME" in freq else 252 if freq and "D" in freq else 12
 
     for i, start in enumerate(dates):
         if periods_per_year == 12:

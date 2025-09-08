@@ -23,7 +23,8 @@ Dependencies:
     - src.strategy.metadata_utils (for metadata extraction and validation)
     - src.bnh_result (for buy-and-hold result handling)
 
-
+Enhancements:
+    - Accumulated cashflow columns (e.g., dividends, coupons, interest) are now reset to zero at the start of each backtest period for both single-asset and multi-asset strategies. This ensures only cashflows received during the investment period are counted, fixing historical overstatement of final wealth for late start dates.
 Future Enhancements:
 - Consider relaxing the validation logic for single-column Series input in `run_static_backtest` so that strategies like "basic" and "total_return" can accept a single return column (e.g., 'Total Monthly Return') and compute the wealth path, even if the paired index column is missing. This would make the function more user-friendly and robust for simple use cases and notebook workflows.
 - Add support for passing a real (inflation-adjusted) risk-free rate series to summary analytics, so that real-term Sharpe and excess return metrics use the correct real risk-free rate.
@@ -32,7 +33,7 @@ ADD README.md path for the details
 
 Author: Fatima Ezzahra Jabiri
 Created: 2025-06-04
-Updated: 2025-09-06
+Updated: 2025-09-08
 """
 import pandas as pd
 import numpy as np
@@ -66,7 +67,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Price-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Price Monthly Return', 'Accumulated Dividends ($)'],
+            'required': ['Price Monthly Return', 'Price Index', 'Dividend'],
             'optional': ['Price+Div Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -80,7 +81,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Accumulated Coupons ($)'], # removed 'Principal+Cpn Nominal Wealth ($)'
+            'required': ['Principal Monthly Return', 'Monthly Coupon Income ($)'],
             'optional': ['Principal+Cpn Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -94,7 +95,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Accumulated Interest ($)'],  # removed 'Principal+Int Nominal Wealth ($)'
+            'required': ['Principal Monthly Return', 'Monthly Interest Income ($)'],
             'optional': ['Principal+Int Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -122,13 +123,13 @@ def _run_single_asset_accumulated_strategy(
     """
     if asset_type == 'equity':
         principal_col = 'Price Monthly Return'
-        cashflow_col = 'Accumulated Dividends ($)'
+        cashflow_col = 'Dividend'
     elif asset_type == 'fixed_income':
         principal_col = 'Principal Monthly Return'
-        cashflow_col = 'Accumulated Coupons ($)'
+        cashflow_col = 'Monthly Coupon Income ($)'
     elif asset_type == 'cash':
         principal_col = 'Principal Monthly Return'
-        cashflow_col = 'Accumulated Interest ($)'
+        cashflow_col = 'Monthly Interest Income ($)'
     else:
         raise ValueError(f"Unsupported asset type {asset_type} for accumulated strategy")
 
@@ -138,8 +139,26 @@ def _run_single_asset_accumulated_strategy(
         initial_wealth=initial_wealth,
         include_anchor=False
     )
-    # Accumulated cashflow (should be a Series)
-    acc_cashflow = df[cashflow_col]
+    # Accumulated cashflow: cumsum of periodic cashflow for the backtest window
+    if asset_type == 'equity':
+        # Dividend is per share, so scale by number of shares held
+        if 'Price Index' in df.columns:
+            initial_price = df['Price Index'].iloc[0]
+        else:
+            initial_price = initial_wealth / principal_path.iloc[0] if principal_path.iloc[0] != 0 else 1.0
+        num_units = initial_wealth / initial_price
+        period_cashflow = df[cashflow_col].fillna(0.0) * num_units
+    elif asset_type in ('fixed_income', 'cash'):
+        # Coupon/interest is per unit of principal, so scale by number of units held
+        if 'Principal Index' in df.columns:
+            initial_price = df['Principal Index'].iloc[0]
+        else:
+            initial_price = initial_wealth / principal_path.iloc[0] if principal_path.iloc[0] != 0 else 1.0
+        num_units = initial_wealth / initial_price
+        period_cashflow = df[cashflow_col].fillna(0.0) * num_units
+    else:
+        period_cashflow = df[cashflow_col].fillna(0.0)
+    acc_cashflow = period_cashflow.cumsum()
     # Wealth = principal + accumulated cashflow
     wealth = principal_path + acc_cashflow
     wealth.name = f"Wealth (${initial_wealth:,.0f})"
@@ -147,13 +166,12 @@ def _run_single_asset_accumulated_strategy(
     # For yield calculation, use DataFrames with column 'Asset'
     principal_df = principal_path.to_frame(name="Asset")
     sleeves_df = wealth.to_frame(name="Asset")
-    # Period cashflow: diff of accumulated
-    period_cashflow = acc_cashflow.diff().fillna(0.0).infer_objects(copy=False).to_frame(name="Asset")
+    period_cashflow_df = period_cashflow.to_frame(name="Asset")
     # Drifted weights: always 1.0 for single asset
     drifted_weights = 1.0
     weights_aligned = 1.0
     per_asset_yield, portfolio_yield = _compute_yields(
-        principal_df, sleeves_df, period_cashflow, drifted_weights, weights_aligned, yield_basis=yield_basis
+        principal_df, sleeves_df, period_cashflow_df, drifted_weights, weights_aligned, yield_basis=yield_basis
     )
     ylbl = f"({'sleeve-basis' if yield_basis=='sleeve' else 'principal-basis'})"
     per_asset_yield.columns = [f"Yield {ylbl}"]
@@ -479,6 +497,11 @@ def run_static_backtest(
             metadata["Yield Basis"] = yield_basis
             if cashflows_df_aligned is None:
                 raise ValueError("cashflows_df must be provided for multi-asset accumulated strategy.")
+            # Reset each column in cashflows_df to zero at start of period
+            cashflows_df_aligned = cashflows_df_aligned.copy()
+            if not cashflows_df_aligned.empty:
+                start_vals = cashflows_df_aligned.iloc[0]
+                cashflows_df_aligned = cashflows_df_aligned.subtract(start_vals, axis=1)
             result = _run_multi_asset_accumulated_strategy(
                 returns_df=returns_df,
                 cashflows_df=cashflows_df_aligned,
@@ -631,12 +654,14 @@ def run_static_backtest(
         result["Wealth Path"] = wealth
 
     elif detected_strategy == "accumulated":
+        
+
         acc_result = _run_single_asset_accumulated_strategy(
             df=df, initial_wealth=initial_wealth, asset_type=detected_asset_type, yield_basis=yield_basis
         )
+       
         result.update(acc_result)
         wealth = acc_result["Wealth Path"]
-        # Needed later for summary & optional metadata
         principal_path = acc_result.get("Principal Path")
         acc_cashflow = acc_result.get("Accumulated Cashflow")
 

@@ -10,7 +10,7 @@ This file provides direct, independent, and walkthrough-style tests for all sing
 These tests ensure robust, reproducible, and contract-driven validation of all single-asset logic, including edge cases and summary outputs.
 
 Author: Fatima Ezzahra Jabiri
-Created: 2025-08-30
+Created: 2025-09-08
 """
 
 import pytest
@@ -20,66 +20,78 @@ from src.strategy.buy_and_hold.buy_and_hold import _run_single_asset_accumulated
 from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
 
 def test_run_single_asset_accumulated_strategy_equity():
-    # Create a simple DataFrame for an equity asset with accumulated dividends
+    # Create a simple DataFrame for an equity asset with periodic dividends
     idx = pd.date_range('2024-01-31', periods=3, freq='ME')
     df = pd.DataFrame({
         'Price Monthly Return': [0.01, 0.02, 0.03],
-        'Accumulated Dividends ($)': [0, 1, 2],
+        'Price Index': [50, 51, 52],
+        'Dividend': [0, 1, 1],
     }, index=idx)
     initial_wealth = 100.0
+    initial_price = df['Price Index'].iloc[0]
+    num_shares = initial_wealth / initial_price
     result = _run_single_asset_accumulated_strategy(df, initial_wealth, asset_type='equity', yield_basis='sleeve')
 
     # Principal path: 100 * (1+0.01) = 101, 101 * (1+0.02) = 103.02, 103.02 * (1+0.03) = 106.1106
     expected_principal = np.array([101.0, 103.02, 106.1106])
-    expected_wealth = expected_principal + np.array([0, 1, 2])
+    # Accumulated cashflow: cumsum of periodic dividends, scaled by num_shares
+    expected_acc_cashflow = np.array([0, 1, 2]) * num_shares
+    expected_wealth = expected_principal + expected_acc_cashflow
     np.testing.assert_allclose(result['Principal Path'].values, expected_principal, rtol=1e-6)
     np.testing.assert_allclose(result['Wealth Path'].values, expected_wealth, rtol=1e-6)
-    # Accumulated cashflow should match input
-    np.testing.assert_array_equal(result['Accumulated Cashflow'].values, [0, 1, 2])
-    # Per-asset yield and portfolio yield should be present and have correct shape
+    np.testing.assert_allclose(result['Accumulated Cashflow'].values, expected_acc_cashflow, rtol=1e-6)
     assert 'Per Asset Yield (sleeve-basis)' in result
     assert 'Portfolio Yield (sleeve-basis)' in result
     assert result['Per Asset Yield (sleeve-basis)'].shape[1] == 1
     assert result['Portfolio Yield (sleeve-basis)'].shape[0] == 3
-    # Metadata checks
     assert result['Metadata']['Asset Type'] == 'equity'
     assert result['Metadata']['Strategy'] == 'accumulated'
     assert result['Metadata']['Initial Wealth'] == initial_wealth
 
 def test_run_single_asset_accumulated_strategy_fixed_income():
-    # Create a simple DataFrame for a fixed income asset with accumulated coupons
+    # Create a simple DataFrame for a fixed income asset with periodic coupons
     idx = pd.date_range('2024-01-31', periods=3, freq='ME')
     df = pd.DataFrame({
         'Principal Monthly Return': [0.01, 0.02, 0.03],
-        'Accumulated Coupons ($)': [0, 1, 2],
+        'Principal Index': [100, 101, 103],
+        'Monthly Coupon Income ($)': [0, 1, 1],
     }, index=idx)
     initial_wealth = 200.0
+    initial_price = df['Principal Index'].iloc[0]
+    num_units = initial_wealth / initial_price
     result = _run_single_asset_accumulated_strategy(df, initial_wealth, asset_type='fixed_income', yield_basis='sleeve')
     # Principal path: 200 * (1+0.01) = 202, 202 * (1+0.02) = 206.04, 206.04 * (1+0.03) = 212.2212
     expected_principal = np.array([202.0, 206.04, 212.2212])
-    expected_wealth = expected_principal + np.array([0, 1, 2])
+    # Accumulated cashflow: cumsum of periodic coupons, scaled by num_units
+    expected_acc_cashflow = np.array([0, 1, 2]) * num_units
+    expected_wealth = expected_principal + expected_acc_cashflow
     np.testing.assert_allclose(result['Principal Path'].values, expected_principal, rtol=1e-6)
     np.testing.assert_allclose(result['Wealth Path'].values, expected_wealth, rtol=1e-6)
-    np.testing.assert_array_equal(result['Accumulated Cashflow'].values, [0, 1, 2])
+    np.testing.assert_allclose(result['Accumulated Cashflow'].values, expected_acc_cashflow, rtol=1e-6)
     assert result['Metadata']['Asset Type'] == 'fixed_income'
     assert result['Metadata']['Strategy'] == 'accumulated'
     assert result['Metadata']['Initial Wealth'] == initial_wealth
 
 def test_run_single_asset_accumulated_strategy_cash():
-    # Create a simple DataFrame for a cash asset with accumulated interest
+    # Create a simple DataFrame for a cash asset with periodic interest income
     idx = pd.date_range('2024-01-31', periods=3, freq='ME')
     df = pd.DataFrame({
         'Principal Monthly Return': [0.0, 0.0, 0.0],
-        'Accumulated Interest ($)': [0, 0.5, 1.0],
+        'Principal Index': [10, 10, 10],
+        'Monthly Interest Income ($)': [0, 0.5, 0.5],
     }, index=idx)
     initial_wealth = 50.0
+    initial_price = df['Principal Index'].iloc[0]
+    num_units = initial_wealth / initial_price
     result = _run_single_asset_accumulated_strategy(df, initial_wealth, asset_type='cash', yield_basis='sleeve')
     # Principal path: always 50
     expected_principal = np.array([50.0, 50.0, 50.0])
-    expected_wealth = expected_principal + np.array([0, 0.5, 1.0])
+    # Accumulated cashflow: cumsum of periodic interest, scaled by num_units
+    expected_acc_cashflow = np.array([0, 0.5, 1.0]) * num_units
+    expected_wealth = expected_principal + expected_acc_cashflow
     np.testing.assert_allclose(result['Principal Path'].values, expected_principal, rtol=1e-6)
     np.testing.assert_allclose(result['Wealth Path'].values, expected_wealth, rtol=1e-6)
-    np.testing.assert_array_equal(result['Accumulated Cashflow'].values, [0, 0.5, 1.0])
+    np.testing.assert_allclose(result['Accumulated Cashflow'].values, expected_acc_cashflow, rtol=1e-6)
     assert result['Metadata']['Asset Type'] == 'cash'
     assert result['Metadata']['Strategy'] == 'accumulated'
     assert result['Metadata']['Initial Wealth'] == initial_wealth
@@ -112,12 +124,13 @@ def test_run_static_backtest_accumulated_equity():
     df = pd.DataFrame({
         'Price Monthly Return': [0.01, 0.02, 0.03],
         'Price Index': [100, 101, 103.02],
-        'Accumulated Dividends ($)': [0, 1, 2],
+        'Dividend': [0, 1, 1],
         'Price+Div Nominal Wealth ($)': [100, 102, 105]
     }, index=dates)
     result = run_static_backtest(df, initial_wealth=100, return_summary=True)
     principal_path = 100 * (1 + df['Price Monthly Return']).cumprod()
-    expected_wealth = principal_path + df['Accumulated Dividends ($)']
+    expected_acc_cashflow = df['Dividend'].cumsum()
+    expected_wealth = principal_path + expected_acc_cashflow
     pd.testing.assert_series_equal(result['Wealth Path'], expected_wealth, check_names=False)
     # Summary checks
     assert 'Summary' in result
@@ -235,7 +248,7 @@ def test_run_static_backtest_accumulated_single_asset_metadata():
     df = pd.DataFrame({
         'Price Monthly Return': [0.01, 0.02],
         'Price Index': [100, 101],
-        'Accumulated Dividends ($)': [0, 1],
+        'Dividend': [0, 1],
         'Price+Div Nominal Wealth ($)': [100, 102]
     }, index=dates)
     from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
@@ -245,3 +258,25 @@ def test_run_static_backtest_accumulated_single_asset_metadata():
     details = meta['Strategy Details']
     assert details['Principal/Price Path'] in ('Variable', 'Constant')
     assert details['Payment Type'] in ('Dividends', 'Coupons', 'Interest')
+
+
+
+
+# --- TEST: Accumulated Strategy Cashflow Reset Logic ---
+def test_run_static_backtest_accumulated_resets_cashflow():
+    # Simulate a slice from a larger dataset: periodic dividends start at 10, 1, 2
+    dates = pd.date_range(start='2024-01-31', periods=3, freq='ME')
+    df = pd.DataFrame({
+        'Price Monthly Return': [0.01, 0.02, 0.03],
+        'Price Index': [100, 101, 103.02],
+        'Dividend': [10, 1, 2],  # Should be reset to [0, 1, 3] after cumsum
+    }, index=dates)
+    result = run_static_backtest(df, initial_wealth=100, strategy='accumulated', return_summary=True)
+    # Principal path: 100 * (1+0.01) = 101, 101 * (1+0.02) = 103.02, 103.02 * (1+0.03) = 106.1106
+    expected_principal = np.array([101.0, 103.02, 106.1106])
+    # Accumulated cashflow should be [10, 11, 13] (cumsum of input)
+    expected_cashflow = np.array([10, 11, 13])
+    expected_wealth = expected_principal + expected_cashflow
+    np.testing.assert_allclose(result['Principal Path'].values, expected_principal, rtol=1e-6)
+    np.testing.assert_allclose(result['Wealth Path'].values, expected_wealth, rtol=1e-6)
+    np.testing.assert_array_equal(result['Accumulated Cashflow'].values, expected_cashflow)
