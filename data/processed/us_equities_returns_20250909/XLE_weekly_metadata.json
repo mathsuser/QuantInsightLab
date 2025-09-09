@@ -1,0 +1,33 @@
+{
+  "asset": "XLE",
+  "frequency": "weekly",
+  "columns": [
+    "CVX",
+    "VLO",
+    "DVN",
+    "WMB",
+    "OKE",
+    "BKR",
+    "TPL",
+    "OXY",
+    "HAL",
+    "KMI",
+    "PSX",
+    "FANG",
+    "EQT",
+    "XOM",
+    "SLB",
+    "APA",
+    "MPC",
+    "CTRA",
+    "EOG",
+    "HES",
+    "TRGP",
+    "EXE",
+    "COP"
+  ],
+  "start_date": "1995-01-06 00:00:00",
+  "end_date": "2025-07-18 00:00:00",
+  "row_count": 1594,
+  "output_file": "XLE_weekly_returns.pkl"
+}

@@ -1,0 +1,33 @@
+{
+  "asset": "XLC",
+  "frequency": "daily",
+  "columns": [
+    "GOOG",
+    "DIS",
+    "FOX",
+    "TKO",
+    "WBD",
+    "CHTR",
+    "VZ",
+    "EA",
+    "NWSA",
+    "GOOGL",
+    "NFLX",
+    "MTCH",
+    "FOXA",
+    "IPG",
+    "NWS",
+    "OMC",
+    "CMCSA",
+    "TTWO",
+    "T",
+    "PARA",
+    "META",
+    "LYV",
+    "TMUS"
+  ],
+  "start_date": "1995-01-03 00:00:00",
+  "end_date": "2025-07-16 00:00:00",
+  "row_count": 7685,
+  "output_file": "XLC_daily_returns.pkl"
+}
