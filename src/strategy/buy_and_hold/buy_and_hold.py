@@ -81,7 +81,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Monthly Coupon Income ($)'],
+            'required': ['Principal Monthly Return', 'Monthly Coupon Income ($)', 'Principal Index'],
             'optional': ['Principal+Cpn Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -95,7 +95,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Monthly Interest Income ($)'],
+            'required': ['Principal Monthly Return', 'Monthly Interest Income ($)', 'Principal Index'],
             'optional': ['Principal+Int Real Wealth ($)', 'CPI']
         },
         'total_return': {

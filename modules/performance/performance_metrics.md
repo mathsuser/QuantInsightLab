@@ -48,6 +48,7 @@ Where:
 
 ## 3️⃣ Sharpe Ratio
 
+
 The Sharpe ratio measures excess return per unit of risk, assuming normally distributed returns.
 
 Given:
@@ -64,8 +65,37 @@ R_{f,\text{period}} = (1 + R_f)^{1/f} - 1
 Then:
 
 \[
-\text{Sharpe Ratio} = \frac{\overline{R_t} - R_{f,\text{period}}}{\sigma} \times \sqrt{f}
+	ext{Sharpe Ratio} = \frac{\mathbb{E}[R_t] - R_{f,\text{period}}}{\sqrt{\mathrm{Var}(R_t)}} \times \sqrt{f}
 \]
+
+---
+
+### Time-Varying Sharpe Ratio (with Time Series Risk-Free Rate)
+
+When the risk-free rate is random (i.e., varies over time), the Sharpe ratio is defined using the expected excess return and the volatility of excess returns, where excess return is computed period-by-period:
+
+Given:
+- \( R_t \) = periodic asset returns (random variable)
+- \( R_{f,t} \) = periodic risk-free returns (random variable, same frequency)
+
+Define excess return for each period:
+\[
+E_t = R_t - R_{f,t}
+\]
+
+The time-varying Sharpe ratio is then:
+\[
+	ext{Sharpe Ratio}_{\text{TV}} = \frac{\mathbb{E}[E_t]}{\sqrt{\mathrm{Var}(E_t)}} \times \sqrt{f}
+\]
+where:
+- \( \mathbb{E}[E_t] \) is the expected value (mean) of the excess return
+- \( \mathrm{Var}(E_t) \) is the variance of the excess return
+- \( f \) is the number of periods per year
+
+This formula generalizes the Sharpe ratio to cases where both the asset and risk-free returns are random variables, and captures the true risk-adjusted performance in environments with time-varying interest rates.
+
+**Annualization:**
+The Sharpe ratio is annualized by multiplying the ratio of mean excess return to standard deviation by \( \sqrt{f} \), where \( f \) is the number of periods per year (e.g., 12 for monthly data). This scaling ensures comparability across different return frequencies and matches industry convention.
 
 ---
 

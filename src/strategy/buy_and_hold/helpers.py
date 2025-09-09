@@ -409,7 +409,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Monthly Coupon Income ($)'],
+            'required': ['Principal Monthly Return', 'Monthly Coupon Income ($)', 'Principal Index'],
             'optional': ['Principal+Cpn Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -423,7 +423,7 @@ STRATEGY_COLUMNS = {
             'optional': ['Principal-Only Real Wealth ($)', 'CPI']
         },
         'accumulated': {
-            'required': ['Principal Monthly Return', 'Monthly Interest Income ($)'],
+            'required': ['Principal Monthly Return', 'Monthly Interest Income ($)', 'Principal Index'],
             'optional': ['Principal+Int Real Wealth ($)', 'CPI']
         },
         'total_return': {
@@ -483,28 +483,26 @@ def detect_asset_type(df: pd.DataFrame) -> str:
     if 'Dividend' in columns or 'Price+Div' in str(columns):
         return 'equity'
 
-    # Check for fixed income specific columns
+    # Check for cash specific columns (most specific, check first)
     if (
-        'Coupon' in str(columns)
-        or 'Principal+Cpn' in str(columns)
-        or 'Principal Monthly Return' in columns
-        or 'Principal Index' in columns
-        or 'Principal-Only Real Wealth ($)' in columns
-    ):
-        return 'fixed_income'
-
-    # Check for cash specific columns
-    if (
-        'Interest' in str(columns)
-        or 'Principal+Int' in str(columns)
-        or (
-            'Principal Monthly Return' in columns
-            and 'Principal Index' in columns
-            and 'Principal-Only Real Wealth ($)' in columns
-            and 'CPI' in columns
-        )
+        'Principal Monthly Return' in columns
+        and 'Principal Index' in columns
+        and 'Monthly Interest Income ($)' in columns
     ):
         return 'cash'
+
+    # Check for fixed income specific columns (less specific, check after cash)
+    if (
+        'Principal Monthly Return' in columns
+        and 'Principal Index' in columns
+        and (
+            'Monthly Coupon Income ($)' in columns
+            or 'Principal-Only Real Wealth ($)' in columns
+            or 'Coupon' in str(columns)
+            or 'Principal+Cpn' in str(columns)
+        )
+    ):
+        return 'fixed_income'
 
     # Default to equity if no specific markers found
     return 'equity'

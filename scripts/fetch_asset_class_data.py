@@ -22,6 +22,8 @@ Follow this workflow step-by-step to build and validate the first working versio
 Remarks for future improvements:
 - The yahoo fetcher returns both close and adjusted close even if we ask for adjusted close only.
 
+Authors: Fatima Ezzahra Jabiri
+Date: 2025-09-08
 """
 
 # === Configuration ===
@@ -49,8 +51,8 @@ from src.performance.compute_returns_universal import compute_returns_universal
 
 
 START_DATE = "1995-01-01"
-END_DATE = "2025-06-30"
-FREQUENCIES = ["monthly"]  
+END_DATE = "2025-09-01"
+FREQUENCIES = ["monthly", "daily", "weekly"]  
 
 run_date = datetime.now().strftime("%Y%m%d")
 OUTPUT_DIR = os.path.join(PROJECT_ROOT, f"data/processed/us_equities_returns_{run_date}")
