@@ -3,6 +3,7 @@ temp/
 analysis/
 tools/drafts/
 tools/AI_prompts/
+tools/enhancements/
 
 .DS_Store
 # Byte-compiled / optimized / DLL files
