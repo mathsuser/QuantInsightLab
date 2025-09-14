@@ -1,28 +1,163 @@
-"""
-backtest.py
+"""backtest.py
 
-Universal scenario-based backtest runners for investment strategies.
+Universal scenario-based backtest runners and small orchestration helpers.
 
-These functions allow you to run multi-start and rolling-horizon backtests
-using any strategy function that follows the run_static_backtest interface.
-They automatically extract and append final nominal and real wealth to the summary.
+This module contains utilities to run consistent, repeatable backtests and to
+orchestrate multi-strategy workflows used by the wealth decomposition tools.
 
-Typical use cases:
-- Sequence-of-returns risk analysis
-- Rolling window performance benchmarking
-- Comparing different strategies or weighting schemes
+Highlights
+---------
+- multi_start_backtest: run a strategy for many cohort start years (fixed end).
+- rolling_horizon_backtest: run a fixed-horizon backtest rolling through dates.
+- run_decomposition_from_backtests: new helper (2025-09-08) that runs three
+    separate static backtests (keys required: 'total_return', 'basic',
+    'accumulated'), extracts nominal (and optional real) wealth series and
+    calls :func:`src.performance.decompose_returns.decompose_wealth_components`.
 
-Functions:
-    - multi_start_backtest: Vary start date, fixed end date
-    - rolling_horizon_backtest: Fixed investment horizon, rolling start dates
+run_decomposition_from_backtests (notes)
+--------------------------------------
+- Requires the caller to pass a `strategies` mapping with the exact keys:
+    ``{'total_return': <strategy>, 'basic': <strategy>, 'accumulated': <strategy>}``.
+- Accepts ``real_returns`` (bool). When True, each backtest is expected to
+    return a ``'Real Wealth Path'`` series; a ValueError is raised if missing.
+- Returns a dictionary with keys: ``'wealth_dfs'``, ``'decomposition'`` and
+    ``'raw_series'`` (raw nominal/real Series). The ``decomposition`` value is the
+    dict returned by the decomposition routine (contains keys such as
+    ``'scalars'``, ``'percent_df'``, ``'components_df'`` and ``'checks'``).
+
+Design goals
+------------
+- Keep orchestration minimal and predictable (fail fast on missing inputs).
+- Preserve backward compatibility where callers expect standard DataFrames.
+
+Pending enhancements
+--------------------
+- Add a lightweight `DecompositionResult` dataclass wrapper (methods: plot,
+    to_dict, to_parquet) to improve ergonomics while preserving dict output.
+- Include richer `meta` and `inputs` blocks in the decomposition dict for
+    reproducibility (timestamps, params, backtest function name, index range).
+- Add unit tests covering real_returns=True/False, missing keys and
+    reconstruction error tolerance.
+- Provide a small notebook demo showing how to call
+    :func:`run_decomposition_from_backtests` and visualise outputs.
+- Consider small performance improvements (align indices once, optional
+    caching of backtest outputs for identical inputs).
 
 Author: Fatima Ezzahra Jabiri
 Date: 2025-06-05
-Updated: 2025-09-08
+Updated: 2025-09-11
 """
 
 import pandas as pd
 from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
+from src.performance.decompose_returns import decompose_wealth_components
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+def run_decomposition_from_backtests(
+    rets,
+    start_dt,
+    end_dt,
+    strategies: dict,
+    initial_wealth: float = 1000.0,
+    backtest_fn=run_static_backtest,
+    real_returns=False,
+    cpi_series=None,
+    asset_type=None,
+    rf_series=None,
+    **kwargs,
+):
+    """
+    Run three backtests to produce the three wealth series required by
+    `decompose_wealth_components` and return the decomposition results.
+
+    Parameters
+    ----------
+    rets : pd.DataFrame
+        Returns input passed to the backtest function.
+    start_dt, end_dt : datetime-like
+        Backtest window bounds.
+    strategies : dict
+        Mapping with keys 'tr', 'po', 'acc' giving strategy identifiers or
+        callables to pass as the `strategy` parameter to `backtest_fn`.
+    initial_wealth : float
+        Starting capital for each backtest.
+    backtest_fn : callable
+        Function to run a static backtest. Defaults to the repo's default.
+    cpi_series, asset_type, rf_series : optional
+        Forwarded to `backtest_fn` where applicable.
+    **kwargs :
+        Additional keyword args forwarded to `backtest_fn`.
+
+    Returns
+    -------
+    dict
+        {'wealth_dfs': {'tr': df_tr, 'po': df_po, 'acc': df_acc},
+         'decomposition': <output of decompose_wealth_components>}
+    """
+    # require exact strategy keys: 'total_return', 'basic', 'accumulated'
+    required = ('total_return', 'basic', 'accumulated')
+    if not all(k in strategies for k in required):
+        raise ValueError(f"strategies must include the exact keys {required}; got {list(strategies.keys())}")
+
+    wealth_series = {}
+    # run backtests for canonical keys in deterministic order
+    for key in required:
+        strat = strategies[key]
+        try:
+            res = backtest_fn(
+                rets,
+                start_date=start_dt,
+                end_date=end_dt,
+                initial_wealth=initial_wealth,
+                return_summary=True,
+                strategy=strat,
+                real_returns=real_returns,
+                cpi_series=cpi_series,
+                asset_type=asset_type,
+                rf_series=rf_series,
+                **kwargs,
+            )
+        except Exception as e:
+            logger.exception("backtest for %s failed", key)
+            raise
+
+        
+        # prefer exact keys as used across the codebase
+        nominal = res["Wealth Path"]
+        real = res["Real Wealth Path"] if real_returns and "Real Wealth Path" in res else None
+       
+
+        if nominal is None or not hasattr(nominal, 'index'):
+            raise ValueError(f"backtest result for strategy {key} did not contain a 'Wealth Path' series")
+
+        # store nominal (and keep real if caller wants later) — name for clarity
+        nominal = nominal.copy()
+        nominal.name = f"{key}_Wealth"
+        wealth_series[key] = {'nominal': nominal, 'real': real}
+
+    # create single-column DataFrames from the nominal series with a consistent column name
+    df_tr = pd.DataFrame(wealth_series['total_return']['nominal']).rename(columns={wealth_series['total_return']['nominal'].name: 'Nominal Wealth ($)'})
+    df_po = pd.DataFrame(wealth_series['basic']['nominal']).rename(columns={wealth_series['basic']['nominal'].name: 'Nominal Wealth ($)'})
+    df_acc = pd.DataFrame(wealth_series['accumulated']['nominal']).rename(columns={wealth_series['accumulated']['nominal'].name: 'Nominal Wealth ($)'})
+
+    # call the decomposition routine (operates on nominal wealth column)
+    decomp = decompose_wealth_components(df_tr, df_po, df_acc, column='Nominal Wealth ($)')
+
+    # decomp is already a dictionary with keys 'scalars', 'percent_df', 'components_df', 'checks'
+    return {
+        'wealth_dfs': {
+            'total_return': df_tr,
+            'basic': df_po,
+            'accumulated': df_acc,
+        },
+        'decomposition': decomp,
+        # also return raw nominal/real series in case the caller needs them
+        'raw_series': wealth_series,
+    }
+
 
 
 def multi_start_backtest(

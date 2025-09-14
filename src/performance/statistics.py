@@ -26,7 +26,7 @@ Future roadmap:
 
 Author: Fatima Ezzahra Jabiri
 Date: 2025-06-05
-Updated: 2025-09-06
+Updated: 2025-09-12
 
 """
 
@@ -528,23 +528,28 @@ def single_asset_backtest_summary(
 
     years_invested = (df.index[-1] - df.index[0]).days / 365.25 if not df.empty else np.nan
 
+    # Align single-asset summary keys/units with portfolio `summary_stats`
+    var_name = f"VaR_{int(var_alpha*100)}%"
+    cvar_name = f"CVaR_{int(var_alpha*100)}%"
+
     summary = pd.DataFrame({
         "Asset": asset_label,
         "Start": df.index.min(),
         "End": df.index.max(),
         "Years Invested": round(years_invested, 2),
-        "CAGR (%)": round(cagr * 100, 2),
-        "Volatility (%)": round(vol * 100, 2) if not is_cash else vol,
-        "Sharpe Ratio": round(sharpe, 2) if not is_cash and isinstance(sharpe, (int, float)) else sharpe,
-        "Skew": round(skew, 2) if not is_cash and isinstance(skew, (int, float)) else skew,
-        "Kurtosis": round(kurt, 2) if not is_cash and isinstance(kurt, (int, float)) else kurt,
-        "VaR (5%)": round(var, 4) if not is_cash and isinstance(var, (int, float)) else var,
-        "CVaR (5%)": round(cvar, 4) if not is_cash and isinstance(cvar, (int, float)) else cvar,
+        "Annualized Return": round(cagr, 4),
+        "Annualized Vol": round(vol, 4) if not is_cash else vol,
+        "Annualised Sharpe Ratio": round(sharpe, 4) if not is_cash and isinstance(sharpe, (int, float)) else sharpe,
+        "Skewness": round(skew, 4) if not is_cash and isinstance(skew, (int, float)) else skew,
+        "Kurtosis": round(kurt, 4) if not is_cash and isinstance(kurt, (int, float)) else kurt,
+        var_name: round(var, 4) if not is_cash and isinstance(var, (int, float)) else var,
+        cvar_name: round(cvar, 4) if not is_cash and isinstance(cvar, (int, float)) else cvar,
         "Max Drawdown": round(max_dd, 4) if not is_cash and isinstance(max_dd, (int, float)) else max_dd,
         "Final Nominal Wealth": round(final_nominal_wealth, 2),
         "Final Real Wealth": round(final_real_wealth, 2)
     }, index=[0])
 
+    # preserve metadata attributes similar to summary_stats
     summary.attrs["periods_per_year"] = periods_per_year
     summary.attrs["rf_mode"] = rf_mode
     summary.attrs["rf_note"] = "If rf_mode='time-varying', rf_series was used and must be periodic HPR."
@@ -613,10 +618,31 @@ def summary_stats(r: pd.DataFrame,
     hist_cvar5 = r.aggregate(cvar_historic, level=var_alpha*100)
     Asset_labs = r.columns.tolist()
 
+    # Compute per-asset "Years Invested" and final nominal wealth (starting from 1.0)
+    # We compute per-column so assets with different null / date ranges are handled.
+    def _years_invested(col: pd.Series) -> float:
+        s = col.dropna()
+        if s.empty:
+            return np.nan
+        return (s.index.max() - s.index.min()).days / 365.25
+
+    def _final_nominal_wealth(col: pd.Series) -> float:
+        s = col.dropna()
+        if s.empty:
+            return np.nan
+        return (1.0 + s).cumprod().iloc[-1]
+
+    years_series = r.aggregate(_years_invested)
+    final_nominal_series = r.aggregate(_final_nominal_wealth)
+
+    # Final real wealth is not derivable from returns alone; set NaN placeholder.
+    final_real_series = pd.Series([np.nan] * len(Asset_labs), index=Asset_labs)
+
     out = pd.DataFrame({
         "Asset": Asset_labs,
         "Start": r.index.min(),
         "End": r.index.max(),
+        "Years Invested": years_series.round(2),
         "Annualized Return": ann_r,
         "Annualized Vol": ann_vol,
         "Annualised Sharpe Ratio": ann_sr,
@@ -624,8 +650,9 @@ def summary_stats(r: pd.DataFrame,
         "Kurtosis": kurt,
         f"VaR_{int(var_alpha*100)}%": hist_var5,
         f"CVaR_{int(var_alpha*100)}%": hist_cvar5,
-        "Sharpe Ratio": ann_sr,
-        "Max Drawdown": dd
+        "Max Drawdown": dd,
+        "Final Nominal Wealth": final_nominal_series.round(2),
+        "Final Real Wealth": final_real_series
     }).round(4)
 
     # Attach basic metadata as attributes
