@@ -1,3 +1,4 @@
+
 """
 Test suite for buy_and_hold_helpers.py.
 
@@ -11,12 +12,13 @@ These tests ensure that all input validation, alignment, and extraction logic is
 
 Author: Fatima Ezzahra Jabiri
 Created: 2025-08-21
-Updated: 2025-08-30
+Updated: 2025-09-17
 """
 import pytest
 import sys
 import pandas as pd
 import numpy as np
+from datetime import datetime
 from src.strategy.buy_and_hold.helpers import (
     detect_return_strategy,
     validate_single_asset_columns,
@@ -25,8 +27,107 @@ from src.strategy.buy_and_hold.helpers import (
 )
 from src.strategy.buy_and_hold.helpers import (
     validate_and_align_single_asset_input,
-    validate_and_align_multi_asset_inputs
+    validate_and_align_multi_asset_inputs, _infer_frequency_v1
 )
+from src.strategy.buy_and_hold.helpers import validate_and_align_multi_asset_inputs_v1
+from src.strategy.buy_and_hold.bnh_result import BnHVecResult
+from src.strategy.buy_and_hold.static_buy_and_hold import run_static_backtest_v1
+
+
+
+# === 1) _infer_frequency_v1 tests ===
+def make_series(dates, vals=None):
+    if vals is None:
+        vals = np.zeros(len(dates))
+    return pd.Series(vals, index=pd.DatetimeIndex(dates))
+
+
+def test_infer_frequency_daily():
+    idx = pd.date_range('2025-01-01', periods=10, freq='B')
+    s = make_series(idx)
+    assert _infer_frequency_v1(s) == 252
+
+
+def test_infer_frequency_weekly():
+    idx = pd.date_range('2025-01-05', periods=8, freq='W')
+    s = make_series(idx)
+    assert _infer_frequency_v1(s) == 52
+
+
+def test_infer_frequency_monthly():
+    idx = pd.date_range('2020-01-31', periods=12, freq='ME')
+    s = make_series(idx)
+    assert _infer_frequency_v1(s) == 12
+
+
+def test_infer_frequency_quarterly():
+    idx = pd.date_range('2018-03-31', periods=8, freq='QE')
+    s = make_series(idx)
+    assert _infer_frequency_v1(s) == 4
+
+
+def test_infer_frequency_yearly():
+    idx = pd.date_range('2000-12-31', periods=5, freq='YE')
+    s = make_series(idx)
+    assert _infer_frequency_v1(s) == 1
+
+
+def test_infer_frequency_short_series_defaults_monthly():
+    idx = pd.DatetimeIndex([pd.Timestamp('2025-01-31')])
+    s = make_series(idx)
+    print(_infer_frequency_v1(s))
+    assert _infer_frequency_v1(s) == 12
+
+
+def test_infer_frequency_irregular():
+    # Irregular schedule with approx 3 days spacing -> should infer daily
+    dates = [pd.Timestamp('2025-01-01'), pd.Timestamp('2025-01-03'), pd.Timestamp('2025-01-06')]
+    s = make_series(dates)
+    print(_infer_frequency_v1(s))
+    # average delta ~2.5 days -> daily bucket
+    assert _infer_frequency_v1(s) == 252
+
+
+def test_infer_frequency_unsorted_index():
+    idx = pd.date_range('2025-01-01', periods=5, freq='W')
+    idx = idx[::-1]  # reverse order
+    s = make_series(idx)
+    assert _infer_frequency_v1(s) == 52
+
+# 2)=== Risk Free rate alignment tests ===
+
+from src.strategy.buy_and_hold.helpers import downsample_rf_compound, upsample_rf_log_interp
+
+def test_downsample_rf_compound_simple():
+    # daily rf for 4 days, target is 2-day periods
+    idx = pd.to_datetime(["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"])
+    rf = pd.Series([0.001, 0.002, -0.0005, 0.0015], index=idx)
+
+    target = pd.to_datetime(["2020-01-02", "2020-01-04"])
+    out = downsample_rf_compound(rf, target)
+
+    # manual compounding
+    f1 = (1 + 0.001) * (1 + 0.002) - 1
+    f2 = (1 - 0.0005) * (1 + 0.0015) - 1
+
+    assert np.allclose(out.iloc[0], f1)
+    assert np.allclose(out.iloc[1], f2)
+
+
+def test_upsample_rf_log_interp_simple():
+    # monthly rf (first of month), upsample to daily (3 days) using log interp
+    src_idx = pd.to_datetime(["2020-01-01", "2020-02-01"])
+    # monthly effective rates
+    rf = pd.Series([0.01, 0.012], index=src_idx)
+
+    target = pd.to_datetime(["2020-01-01", "2020-01-16", "2020-02-01"])  # three sample points
+    out = upsample_rf_log_interp(rf, target, allow_extrapolate=False)
+
+    # check shapes
+    assert len(out) == 3
+    # basic sanity: rates should be finite and > -1
+    assert (out > -1).all()
+    assert out.notnull().all()
 
 
 @pytest.fixture
@@ -46,7 +147,8 @@ def sample_accumulated_returns():
     dates = pd.date_range('2024-01-01', periods=3, freq='ME')
     return pd.DataFrame({
         'Price Monthly Return': [0.01, 0.02, 0.03],
-        'Accumulated Dividends ($)': [0, 1, 2],
+        'Dividend': [0, 1, 2],
+        'Price Index': [100, 102, 105],
         'Price+Div Nominal Wealth ($)': [100, 102, 105],
         'CPI': [1.0, 1.02, 1.03]
     }, index=dates)
@@ -436,6 +538,168 @@ def test_validate_and_align_multi_asset_inputs_invalid_cases():
         validate_and_align_multi_asset_inputs(df_valid, weights4, cpi_series=cpi_nonpos)
 
 
+def test_validate_and_align_multi_asset_inputs_v1_daily_cashflows_sum_and_missing_cols():
+    """Daily cashflows should be summed into monthly return periods and missing columns added as zeros."""
+    returns_idx = pd.date_range('2024-01-31', periods=3, freq='ME')
+    returns_df = pd.DataFrame({'A': [0.01, 0.02, 0.03], 'B': [0.02, 0.01, 0.03]}, index=returns_idx)
+    weights = pd.Series([0.5, 0.5], index=['A', 'B'])
+
+    # Cashflows provided at daily granularity and only for column 'A'
+    cf_index = pd.DatetimeIndex([
+        pd.Timestamp('2024-01-15'), pd.Timestamp('2024-01-25'),
+        pd.Timestamp('2024-02-10'), pd.Timestamp('2024-03-05')
+    ])
+    cashflows_df = pd.DataFrame({'A': [10.0, 20.0, 30.0, 40.0]}, index=cf_index)
+
+    _, _, cf_aligned, cpi_out, rf_out = validate_and_align_multi_asset_inputs_v1(returns_df, weights, cashflows_df=cashflows_df)
+
+    # Expect: Jan = 10+20, Feb = 30, Mar = 40; column B should be present as zeros
+    expected = pd.DataFrame({'A': [30.0, 30.0, 40.0], 'B': [0.0, 0.0, 0.0]}, index=returns_idx)
+    pd.testing.assert_frame_equal(cf_aligned, expected)
+
+
+def test_validate_and_align_multi_asset_inputs_v1_weekly_cashflows_sum():
+    """Weekly cashflows should be summed into monthly return periods."""
+    returns_idx = pd.date_range('2024-01-31', periods=2, freq='ME')
+    returns_df = pd.DataFrame({'A': [0.01, 0.02]}, index=returns_idx)
+    weights = pd.Series([1.0], index=['A'])
+
+    # Weekly cashflows occurring twice in Jan and once in Feb
+    cf_index = pd.DatetimeIndex([pd.Timestamp('2024-01-03'), pd.Timestamp('2024-01-24'), pd.Timestamp('2024-02-14')])
+    cashflows_df = pd.DataFrame({'A': [5.0, 7.0, 11.0]}, index=cf_index)
+
+    _, _, cf_aligned, cpi_out, rf_out = validate_and_align_multi_asset_inputs_v1(returns_df, weights, cashflows_df=cashflows_df)
+
+    expected = pd.DataFrame({'A': [12.0, 11.0]}, index=returns_idx)
+    pd.testing.assert_frame_equal(cf_aligned, expected)
+
+
+def test_validate_and_align_multi_asset_inputs_v1_quarterly_coarse_to_monthly_assignment():
+    """Quarterly (coarser) cashflows should be assigned to the containing month rather than prorated."""
+    returns_idx = pd.date_range('2024-01-31', periods=3, freq='ME')
+    returns_df = pd.DataFrame({'A': [0.01, 0.02, 0.03]}, index=returns_idx)
+    weights = pd.Series([1.0], index=['A'])
+
+    # Quarterly cashflow occurs on quarter end (Mar 31) and should map to March bucket
+    cf_index = pd.DatetimeIndex([pd.Timestamp('2024-03-31')])
+    cashflows_df = pd.DataFrame({'A': [100.0]}, index=cf_index)
+
+    _, _, cf_aligned, cpi_out, rf_out = validate_and_align_multi_asset_inputs_v1(returns_df, weights, cashflows_df=cashflows_df)
+
+    expected = pd.DataFrame({'A': [0.0, 0.0, 100.0]}, index=returns_idx)
+    pd.testing.assert_frame_equal(cf_aligned, expected)
+
+
+def test_validate_and_align_multi_asset_inputs_v1_boundary_cashflow_maps_to_month_end():
+    """A cashflow exactly on month-end should be assigned to that month bucket."""
+    returns_idx = pd.date_range('2024-01-31', periods=3, freq='ME')
+    returns_df = pd.DataFrame({'A': [0.01, 0.02, 0.03]}, index=returns_idx)
+    weights = pd.Series([1.0], index=['A'])
+
+    # Cashflow occurs exactly on month-end for Feb
+    cf_index = pd.DatetimeIndex([pd.Timestamp('2024-02-29')])
+    cashflows_df = pd.DataFrame({'A': [123.0]}, index=cf_index)
+
+    _, _, cf_aligned, cpi_out, rf_out = validate_and_align_multi_asset_inputs_v1(returns_df, weights, cashflows_df=cashflows_df)
+
+    expected = pd.DataFrame({'A': [0.0, 123.0, 0.0]}, index=returns_idx)
+    pd.testing.assert_frame_equal(cf_aligned, expected)
+
+
+# RF alignment tests with various scenarios
+def make_returns_monthly(start='2020-01-31', periods=3):
+    idx = pd.date_range(start=start, periods=periods, freq='ME')
+    df = pd.DataFrame({ 'A': [0.01, 0.02, -0.005], 'B': [0.015, 0.01, 0.0]}, index=idx)
+    return df
+
+
+def test_rf_pass_through_when_aligned():
+    rets = make_returns_monthly()
+    rf_idx = rets.index.copy()
+    rf = pd.Series([0.001, 0.0012, 0.0008], index=rf_idx)
+
+    out = validate_and_align_multi_asset_inputs_v1(returns_df=rets, weights=np.array([0.5,0.5]), rf_series=rf, return_diagnostics=True)
+    returns_out, weights_out, cashflows_out, cpi_out, rf_out, diag = out
+
+    # rf should be unchanged
+    assert rf_out.equals(rf)
+    assert diag.get('rf_resampling_method') == 'native'
+
+
+def test_rf_downsample_compound_daily_to_monthly():
+    rets = make_returns_monthly()
+    # create daily rf across the three months (simple repeating pattern)
+    daily_idx = pd.date_range(start='2020-01-01', end='2020-03-31', freq='D')
+    # small daily rates ~0.0001
+    rf_daily = pd.Series(0.0001, index=daily_idx)
+
+    out = validate_and_align_multi_asset_inputs_v1(returns_df=rets, weights=np.array([0.5,0.5]), rf_series=rf_daily, return_diagnostics=True)
+    returns_out, weights_out, cashflows_out, cpi_out, rf_out, diag = out
+
+    # rf_out length should equal monthly rets
+    assert len(rf_out) == len(rets)
+    assert diag.get('rf_resampling_method') == 'compound_down'
+    # compounded monthly factor > single-day rate
+    assert (rf_out > 0).all()
+
+
+def test_rf_upsample_log_interp_monthly_to_daily_allow_impute():
+    # returns are daily (3 days), rf is monthly (2 points) -> need upsample
+    rets_idx = pd.to_datetime(['2020-01-01', '2020-01-16', '2020-02-01'])
+    rets = pd.DataFrame({'A':[0.001,0.002,0.001]}, index=rets_idx)
+
+    rf_src_idx = pd.to_datetime(['2020-01-01','2020-02-01'])
+    rf = pd.Series([0.01, 0.012], index=rf_src_idx)
+
+    out = validate_and_align_multi_asset_inputs_v1(returns_df=rets, weights=np.array([1.0]), rf_series=rf, allow_cpi_impute=True, return_diagnostics=True)
+    returns_out, weights_out, cashflows_out, cpi_out, rf_out, diag = out
+
+    assert len(rf_out) == len(rets)
+    assert diag.get('rf_resampling_method') == 'log_interp_up' or diag.get('rf_resampling_method') == 'log_interp'
+    assert diag.get('rf_imputed') is True
+    assert rf_out.notnull().all()
+
+
+# CPI alignment tests with various scenarios
+
+
+def make_returns_index_monthly():
+    return pd.date_range('2020-01-31', periods=6, freq='ME')
+
+
+def make_monthly_cpi():
+    idx = pd.date_range('2019-12-31', periods=7, freq='ME')
+    # simple increasing CPI
+    return pd.Series(100 + np.arange(len(idx)), index=idx, name='CPI')
+
+
+def test_cpi_native_default_does_not_upsample():
+    rets_idx = make_returns_index_monthly()
+    returns_df = pd.DataFrame({'A': [0.01, 0.02, -0.005, 0.03, 0.01, 0.0]}, index=rets_idx)
+    cpi = make_monthly_cpi()
+    # default behaviour: native, should not raise and should return same series when return_diagnostics=True
+    r, w, cf, cpi_aligned, rf_aligned, diag = validate_and_align_multi_asset_inputs_v1(returns_df, np.array([1.0]), cpi_series=cpi, return_diagnostics=True)
+    assert diag['cpi_resampling_method'] == 'native'
+    assert diag['cpi_imputed'] is False
+    assert cpi_aligned.equals(cpi)
+
+
+def test_cpi_ffill_upsamples_when_allowed():
+    rets_idx = pd.date_range('2020-01-01', periods=90, freq='D')
+    returns_df = pd.DataFrame({'A': np.random.normal(0, 0.01, size=len(rets_idx))}, index=rets_idx)
+    monthly_cpi = make_monthly_cpi()
+    # request ffill with allow_impute True
+    r, w, cf, cpi_aligned, rf_aligned, diag = validate_and_align_multi_asset_inputs_v1(returns_df, np.array([1.0]), cpi_series=monthly_cpi, cpi_resample_method='ffill', allow_cpi_impute=True, return_diagnostics=True)
+    # aligned CPI index should match returns_df.index
+    assert isinstance(cpi_aligned.index, pd.DatetimeIndex)
+    assert cpi_aligned.index.equals(returns_df.index)
+    # intra-month CPI should be constant (forward-filled) for at least one month window
+    month = returns_df.index[0].month
+    mask = cpi_aligned.index.month == month
+    assert cpi_aligned.loc[mask].nunique() == 1
+
+
+
 # === Single-Asset Input Validation: Invalid Cases ===
 def test_validate_and_align_single_asset_input_invalid_cases():
     idx = pd.date_range('2024-01-31', periods=3, freq='ME')
@@ -490,6 +754,7 @@ def test_validate_and_align_single_asset_input_invalid_cases():
 # Place the test at the top level, with all setup and assertions inside
 def test_compute_summary_layers_multi():
     """Test compute_summary_layers_multi for multi-asset result dicts, both accumulated and non-accumulated."""
+    import pandas as pd
     from src.strategy.buy_and_hold.helpers import compute_summary_layers_multi
     idx = pd.date_range('2024-01-31', periods=3, freq='ME')
     # Nominal wealth path (portfolio)
@@ -605,3 +870,59 @@ def test_compute_summary_layers_single():
     )
     assert "Real Wealth ($)" not in layers_tr_nom
     assert "Period Cashflow ($)" not in layers_tr_nom
+
+
+
+
+
+def test_from_legacy_dict_mapping_and_metadata_flags():
+    # Build a minimal legacy-style result dict
+    dates = pd.date_range('2020-01-31', periods=3, freq='ME')
+    anchor = dates[0] - pd.offsets.MonthEnd(1)
+    all_idx = pd.DatetimeIndex([anchor, *dates])
+
+    legacy = {
+        'Wealth Path': pd.Series([100.0, 101.0, 102.0, 103.0], index=all_idx),
+        'Portfolio Returns': pd.Series([0.0, 0.01, 0.0099, 0.0098], index=all_idx),
+        'Weights': pd.DataFrame([[0.6, 0.4], [0.6,0.4],[0.6,0.4],[0.6,0.4]], index=all_idx, columns=['A','B']),
+        'Contributions': pd.DataFrame(np.zeros((4,2)), index=all_idx, columns=['A','B']),
+        'Per Asset Capital': pd.DataFrame(np.zeros((4,2)), index=all_idx, columns=['A','B']),
+        'Per Asset Income': pd.DataFrame(np.zeros((4,2)), index=all_idx, columns=['A','B']),
+        'Summary': pd.DataFrame({'Asset':['Portfolio'], 'Annualized Return':[0.05]}),
+        'Metadata': {'Strategy':'total_return'}
+    }
+
+    res = BnHVecResult.from_legacy_dict(legacy)
+    # Basic attribute mapping
+    assert isinstance(res, BnHVecResult)
+    assert res.wealth.equals(legacy['Wealth Path'])
+    assert res.returns.equals(legacy['Portfolio Returns'])
+    assert res.weights.equals(legacy['Weights'])
+    assert res.contrib.equals(legacy['Contributions'])
+    assert res.per_asset_capital.equals(legacy['Per Asset Capital'])
+    assert res.per_asset_income.equals(legacy['Per Asset Income'])
+    assert isinstance(res.summary, pd.DataFrame)
+    # Metadata flags
+    assert res.metadata.get('_adapter_converted', False) is True
+    assert '_adapter_missing' not in res.metadata
+
+
+def test_engine_returns_dataclass_when_opt_in():
+    # Small synthetic returns (single-asset) to exercise the engine
+    dates = pd.date_range('2020-01-01', periods=4, freq='D')
+    df = pd.DataFrame({'A':[0.001, 0.0, -0.001, 0.002]}, index=dates)
+    weights = pd.Series({'A':1.0})
+
+    res = run_static_backtest_v1(
+        df,
+        weights=weights,
+        initial_wealth=100.0,
+        strategy='total_return',
+        return_result_dataclass=True,
+    )
+
+    assert isinstance(res, BnHVecResult)
+    # Check key attributes exist and have expected types
+    assert hasattr(res, 'wealth') and isinstance(res.wealth, pd.Series)
+    assert hasattr(res, 'returns') and isinstance(res.returns, pd.Series)
+    assert hasattr(res, 'metadata') and isinstance(res.metadata, dict)

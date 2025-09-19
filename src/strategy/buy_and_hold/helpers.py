@@ -1,14 +1,232 @@
 """
 buy_and_hold_helpers.py
-Helpers for buy-and-hold backtest engine: input validation, alignment, wealth/yield computation, detection, and utilities.
+
+Helpers for the buy-and-hold backtest engine. This module provides lightweight,
+reusable utilities used by `static_buy_and_hold.py` and the legacy `buy_and_hold.py` , including:
+
+- Input validation & alignment: `validate_and_align_single_asset_input`,
+    `validate_and_align_multi_asset_inputs` and `validate_and_align_multi_asset_inputs_v1`.
+- Frequency inference helper:  `_infer_frequency_v1`.
+- Risk-free alignment utilities: `downsample_rf_compound`, `upsample_rf_log_interp`,
+    and `align_rf_to_returns`.
+- Wealth & yield computation: `_calculate_wealth_path`, `_compute_yields`, and
+    `compute_real_wealth_path`.
+- Summary helpers and small numerically-stable utilities used by reporting layers.
+
+Keep helpers focused and well-documented; these are intentionally conservative about
+resampling/imputation to preserve data provenance.
+
+Upcoming: 
+- Decomission: _infer_frequency module
+
+Author: Fatima Ezzahra Jabiri
+Created: 2025-06-04
+Updated: 2025-09-19
 """
 
-from typing import Optional, Dict
+from typing import Optional, Dict, Union
 import pandas as pd
 pd.set_option('future.no_silent_downcasting', True)
 import numpy as np
+import re
+from typing import Union
+from pandas.tseries import offsets
 
-# === Input Validation & Alignment ===
+def _infer_frequency(
+    df: Union[pd.DataFrame, pd.Series],
+    daily_convention: str = "business"  # "business" -> 252, "calendar" -> 365
+) -> int:
+    """
+    Infer annualization factor from a DatetimeIndex robustly (pandas >= 2.x friendly).
+
+    Parameters
+    ----------
+    df : pd.DataFrame | pd.Series
+        Must have a DatetimeIndex.
+    daily_convention : {"business", "calendar"}
+        How to annualize true daily data:
+        - "business"  -> 252
+        - "calendar"  -> 365
+
+    Returns
+    -------
+    int
+        Periods per year: {252 or 365, 52, 12, 4, 1}
+
+    Notes
+    -----
+    - Uses pd.infer_freq + to_offset and maps by *offset class* (no deprecated "M"/"Q" tokens).
+    - Falls back to average time delta if inference fails.
+    """
+
+    if not hasattr(df, "index") or not isinstance(df.index, pd.DatetimeIndex):
+        raise TypeError("Input must have a pandas DatetimeIndex")
+
+    # Clean index: sort, drop duplicates
+    idx = pd.DatetimeIndex(df.index).sort_values().unique()
+
+    # Default for very short series
+    if idx.size < 2:
+        return 12
+
+    # Helper for daily convention
+    def _daily_ppy() -> int:
+        if daily_convention.lower() == "calendar":
+            return 365
+        return 252
+
+    # 1) Try pandas frequency inference
+    freq = pd.infer_freq(idx)
+    if freq:
+        off = pd.tseries.frequencies.to_offset(freq)
+
+        # Daily
+        if isinstance(off, offsets.BusinessDay):
+            return 252
+        if isinstance(off, offsets.Day):
+            return _daily_ppy()
+
+        # Weekly
+        if isinstance(off, offsets.Week):
+            return 52
+
+        # Monthly (business or calendar, start or end)
+        if isinstance(off, (offsets.MonthBegin, offsets.MonthEnd,
+                            offsets.BMonthBegin, offsets.BMonthEnd)):
+            return 12
+
+        # Quarterly (anchored)
+        if isinstance(off, (offsets.QuarterBegin, offsets.QuarterEnd)):
+            return 4
+
+        # Yearly (anchored)
+        if isinstance(off, (offsets.YearBegin, offsets.YearEnd)):
+            return 1
+
+        # If we reach here, fall through to the delta heuristic
+
+    # 2) Fallback: average time delta (handles irregular but roughly periodic data)
+    # Use day resolution and simple thresholds
+    deltas_days = pd.Series(idx).diff().iloc[1:].dt.total_seconds().div(24 * 3600)
+    avg_days = float(deltas_days.mean())
+
+    # Map thresholds → PPY (keep small tolerance for gaps/holidays)
+    if avg_days <= 3.5:
+        return _daily_ppy()
+    if avg_days <= 7.5:
+        return 52
+    if avg_days <= 31.5:
+        return 12
+    if avg_days <= 95.0:
+        return 4
+    return 1
+
+
+def _infer_frequency_v1(
+    df: Union[pd.DataFrame, pd.Series],
+    daily_convention: str = "business",
+    details: bool = False,
+) -> Union[int, tuple]:
+    """
+    Improved frequency inference wrapper.
+
+    Differences vs `_infer_frequency`:
+      - returns median-based fallback (more robust to outliers)
+      - explicit handling for 1- and 2-point series
+      - optional `details=True` to return (ppy, reason) where reason is a short code
+      - normalizes timezone-aware indices to UTC-naive before inference
+
+    Returns:
+      int or (int, str)
+    """
+
+    # Basic validation and index extraction
+    if not hasattr(df, "index") or not isinstance(df.index, pd.DatetimeIndex):
+        raise TypeError("Input must have a pandas DatetimeIndex")
+
+    # Normalize index: sort, drop duplicates, convert to UTC and remove tz
+    idx = pd.DatetimeIndex(df.index).sort_values().unique()
+    if idx.tz is not None:
+        idx = idx.tz_convert(None)
+
+    # Too short series
+    if idx.size < 2:
+        if details:
+            return 12, "too_short"
+        return 12
+    if idx.size == 2:
+        # With two points we can compute a single delta; be conservative and return monthly
+        if details:
+            return 12, "two_points"
+        return 12
+
+    # daily helper
+    def _daily_ppy() -> int:
+        return 365 if daily_convention.lower() == "calendar" else 252
+
+    # 1) Try pandas frequency inference with better alias handling
+    freq = pd.infer_freq(idx)
+    if freq:
+        try:
+            off = pd.tseries.frequencies.to_offset(freq)
+        except Exception:
+            off = None
+        if off is not None:
+            # Business day vs calendar day
+            if isinstance(off, offsets.BusinessDay):
+                if details:
+                    return 252, "infer_businessday"
+                return 252
+            if isinstance(off, offsets.Day):
+                if details:
+                    return _daily_ppy(), "infer_day"
+                return _daily_ppy()
+            if isinstance(off, offsets.Week):
+                if details:
+                    return 52, "infer_week"
+                return 52
+            if isinstance(off, (offsets.MonthBegin, offsets.MonthEnd, offsets.BMonthBegin, offsets.BMonthEnd)):
+                if details:
+                    return 12, "infer_month"
+                return 12
+            if isinstance(off, (offsets.QuarterBegin, offsets.QuarterEnd)):
+                if details:
+                    return 4, "infer_quarter"
+                return 4
+            if isinstance(off, (offsets.YearBegin, offsets.YearEnd)):
+                if details:
+                    return 1, "infer_year"
+                return 1
+
+    # 2) Fallback: use median delta (robust) and MAD to detect multimodal/irregular series
+    deltas_days = pd.Series(idx).diff().iloc[1:].dt.total_seconds().div(24 * 3600)
+    med_days = float(deltas_days.median())
+    mad = float((deltas_days - med_days).abs().median())
+
+    # If the series is noisy but median near daily/weekly thresholds, still pick nearest
+    # Map thresholds → PPY
+    if med_days <= 3.5:
+        if details:
+            return _daily_ppy(), "median_daily"
+        return _daily_ppy()
+    if med_days <= 7.5:
+        if details:
+            return 52, "median_week"
+        return 52
+    if med_days <= 31.5:
+        if details:
+            return 12, "median_month"
+        return 12
+    if med_days <= 95.0:
+        if details:
+            return 4, "median_quarter"
+        return 4
+    if details:
+        return 1, "median_year"
+    return 1
+
+
+
 # === Single-Asset Helper: Validate and Align Input ===  (TESTED)
 def validate_and_align_single_asset_input(
     df,
@@ -172,6 +390,503 @@ def validate_and_align_multi_asset_inputs(
     return returns_df, weights, cashflows_df, cpi_series
 
 
+# === Multi-Asset Helper: Validate and Align Inputs v1 === # (TESTED)
+def validate_and_align_multi_asset_inputs_v1(
+    returns_df: pd.DataFrame,
+    weights,
+    cashflows_df: pd.DataFrame = None,
+    cpi_series: pd.Series = None,
+    rf_series: pd.Series = None,
+    start_date=None,
+    end_date=None,
+    cpi_resample_method: str = 'native',
+    allow_cpi_impute: bool = False,
+    rf_allow_impute: bool = False,
+    rf_impute_method: str = 'log_interp',
+    return_diagnostics: bool = False,
+) -> tuple:
+    """Validate and align multi-asset inputs for buy-and-hold backtests.
+
+        Contract (short):
+        - Primary timeline is taken from ``returns_df``. All other inputs (``cashflows_df``,
+            ``cpi_series``, ``rf_series``) are validated and (optionally) resampled to match
+            the returns timeline.
+
+        Inputs:
+        - returns_df (pd.DataFrame): periods x assets returns DataFrame. Index must be
+            a pandas DatetimeIndex; frequency is inferred and must be one of supported
+            periodicities (daily/weekly/monthly/quarterly/yearly).
+        - weights (np.ndarray or pd.Series): weights aligned to returns_df.columns; must
+            have no missing values and sum to 1.0.
+        - cashflows_df (optional, pd.DataFrame): per-asset cashflows at arbitrary
+            timestamps; when finer than returns_df, events are summed within each returns
+            period; when coarser, events are assigned to the containing returns period.
+        - cpi_series (optional, pd.Series): price-level CPI series used for real returns.
+            Default behaviour is conservative: ``cpi_resample_method='native'`` leaves CPI
+            unchanged. Upsampling/resampling is available via the ``cpi_resample_method``
+            parameter (see below). Imputation must be explicitly allowed via
+            ``allow_cpi_impute``.
+        - rf_series (optional, pd.Series): risk-free rate series. If its frequency differs
+            from returns_df the function will align it automatically using the geometric
+            aligner:
+                - Downsample (higher-frequency -> lower-frequency): geometric compounding
+                    across the target period (prod(1+r_t)-1). Method reported as
+                    ``'compound_down'`` in diagnostics.
+                - Upsample (lower-frequency -> higher-frequency): log-linear interpolation
+                    on (1+r) values, producing intermediate effective rates (no simple ffill).
+                    Method reported as ``'log_interp_up'`` or similar in diagnostics.
+
+        Parameters (notable):
+        - cpi_resample_method (str): 'native' (default) or other supported methods passed
+            to the CPI resampler. The default conservative policy is to NOT upsample CPI.
+        - allow_cpi_impute (bool): when True, allows controlled imputation/extrapolation
+            during CPI resampling.
+        - return_diagnostics (bool): when True the function returns a diagnostics dict
+            as an extra return value containing inferred frequencies, resampling methods,
+            and imputation flags.
+
+        Return values (two forms):
+        - If ``return_diagnostics=False`` (default): returns
+                (returns_df_aligned, weights_aligned, cashflows_df_aligned, cpi_series_aligned, rf_series_aligned)
+        - If ``return_diagnostics=True``: returns the five items above plus a diagnostics
+            dict as the final value:
+                (returns_df_aligned, weights_aligned, cashflows_df_aligned, cpi_series_aligned, rf_series_aligned, diagnostics)
+
+        Diagnostics keys (present when ``return_diagnostics=True``):
+        - 'returns_freq_inferred' : inferred periods-per-year for returns_df (int)
+        - 'cpi_freq_inferred' : inferred periods-per-year for cpi_series (int or None)
+        - 'rf_freq_inferred' : inferred periods-per-year for rf_series (int or None)
+        - 'cpi_resampling_method' : method used for CPI resampling (str)
+        - 'cpi_imputed' : whether CPI was imputed (bool)
+        - 'cpi_imputed_details' : dict with extra info if imputed
+        - 'rf_resampling_method' : method used for rf alignment ('native', 'compound_down', 'log_interp_up')
+        - 'rf_imputed' : whether rf was imputed/upsampled (bool)
+        - 'rf_imputed_details' : dict with extra info if imputed
+
+        Notes and error modes:
+        - The function is conservative by default: CPI is left unchanged unless an
+            explicit resampling method is requested and imputation is allowed.
+        - RF alignment uses geometric methods (no naive arithmetic averaging) to be
+            future-proof and consistent with period-to-period compounding semantics.
+        - If required resampling cannot be performed without imputation and imputation
+            is not allowed, a ValueError is raised.
+
+    """
+
+    # Apply date filters to all relevant DataFrames/Series
+    if start_date:
+        returns_df = returns_df[returns_df.index >= pd.to_datetime(start_date)]
+        if cashflows_df is not None:
+            cashflows_df = cashflows_df[cashflows_df.index >= pd.to_datetime(start_date)]
+        if cpi_series is not None:
+            cpi_series = cpi_series[cpi_series.index >= pd.to_datetime(start_date)]
+    if end_date:
+        returns_df = returns_df[returns_df.index <= pd.to_datetime(end_date)]
+        if cashflows_df is not None:
+            cashflows_df = cashflows_df[cashflows_df.index <= pd.to_datetime(end_date)]
+        if cpi_series is not None:
+            cpi_series = cpi_series[cpi_series.index <= pd.to_datetime(end_date)]
+
+    # Validate returns_df
+    if not isinstance(returns_df, pd.DataFrame):
+        raise TypeError("returns_df must be a pandas DataFrame")
+    if returns_df.empty:
+        raise ValueError("returns_df must not be empty.")
+    if not isinstance(returns_df.index, pd.DatetimeIndex):
+        raise TypeError("returns_df index must be a pandas DatetimeIndex")
+    # Frequency-flexible validation: infer periodicity and accept daily/weekly/monthly/quarterly/yearly
+    ppy = _infer_frequency_v1(returns_df)
+    allowed_ppy = {1, 4, 12, 52, 252, 365}
+    if ppy not in allowed_ppy:
+        raise ValueError(f"Inferred frequency ({ppy} periods/year) is not supported; expected one of {sorted(allowed_ppy)}")
+    if returns_df.columns.duplicated().any():
+        raise ValueError("returns_df columns must be unique.")
+    # No missing values except possibly a single leading NaN per column
+    for col in returns_df.columns:
+        s = returns_df[col]
+        n_nan = s.isnull().sum()
+        if n_nan > 1 or (n_nan == 1 and not s.isnull().iloc[0]):
+            raise ValueError(f"NaN detected in returns_df column '{col}' (only a single leading NaN is allowed).")
+
+    # Validate weights
+    if isinstance(weights, np.ndarray):
+        weights = pd.Series(weights, index=returns_df.columns)
+    elif isinstance(weights, pd.Series):
+        weights = weights.reindex(returns_df.columns)
+    else:
+        raise TypeError("weights must be a numpy array or pandas Series")
+    if weights.isnull().any():
+        raise ValueError("weights must have a value for every asset in returns_df columns")
+    if not np.isclose(weights.sum(), 1.0):
+        raise ValueError(f"weights must sum to 1.0 (got {weights.sum()})")
+
+    # Validate and align cashflows_df if present
+    if cashflows_df is not None:
+        if not isinstance(cashflows_df, pd.DataFrame):
+            raise TypeError("cashflows_df must be a pandas DataFrame")
+
+        # Allow cashflows at a different periodicity than returns_df.
+        # Strategy: use returns_df as the canonical timeline. If cashflows are finer than
+        # returns (e.g. daily CF vs monthly returns) -> sum CFs within each return period.
+        # If cashflows are coarser than returns (e.g. quarterly CF vs monthly returns) ->
+        # assign the cashflow to the return-period that contains the cashflow date (no prorating).
+
+        # Ensure DatetimeIndex
+        if not isinstance(cashflows_df.index, pd.DatetimeIndex):
+            raise TypeError("cashflows_df index must be a pandas DatetimeIndex")
+
+        # Ensure columns alignable to returns_df columns
+        if not set(cashflows_df.columns).issubset(set(returns_df.columns)):
+            raise ValueError("cashflows_df columns must be a subset of returns_df columns")
+
+        # Reorder/add missing columns with zeros so final DF matches exactly returns_df.columns
+        missing_cols = [c for c in returns_df.columns if c not in cashflows_df.columns]
+        if missing_cols:
+            # add missing columns as zeros
+            for c in missing_cols:
+                cashflows_df[c] = 0.0
+        # Keep only columns present in returns_df and reorder
+        cashflows_df = cashflows_df[returns_df.columns]
+
+        # Treat NaNs in cashflows as zeros (sparse events)
+        if cashflows_df.isnull().any().any():
+            cashflows_df = cashflows_df.fillna(0.0)
+
+        # If cashflows already share the same index, keep as-is but ensure types
+        if cashflows_df.index.equals(returns_df.index):
+            # Ensure numeric dtype
+            cashflows_df = cashflows_df.astype(float)
+        else:
+            # Map cashflows into returns_df periods using grouping by the returns frequency
+            ppy = _infer_frequency_v1(returns_df)
+            # Map ppy -> pandas freq alias (simple mapping consistent with _infer_frequency)
+            # Map ppy -> pandas freq alias (use standard aliases; prefer business-day 'B' for 252)
+            def _ppy_to_offset(ppy_val: int):
+                """Return a pandas offset object appropriate for the inferred periods-per-year.
+
+                Always return an offsets.BaseOffset (or similar) so it can be used
+                directly with pd.Grouper(freq=offset, ...).
+                """
+                if ppy_val == 252:
+                    return offsets.BusinessDay()
+                if ppy_val == 365:
+                    return offsets.Day()
+                if ppy_val == 52:
+                    return offsets.Week()
+                if ppy_val == 12:
+                    return offsets.MonthEnd()
+                if ppy_val == 4:
+                    return offsets.QuarterEnd()
+                if ppy_val == 1:
+                    return offsets.YearEnd()
+                # default fallback: month-end
+                return offsets.MonthEnd()
+
+            target_freq = _ppy_to_offset(ppy)
+
+            # Sort and coalesce duplicate timestamps in cashflows (sum duplicates)
+            cashflows_df = cashflows_df.sort_index()
+            if cashflows_df.index.has_duplicates:
+                cashflows_df = cashflows_df.groupby(cashflows_df.index).sum()
+
+            # Frequency-aware buffer (smaller than 1 year for higher-frequency data)
+            if ppy in (252, 365):
+                buffer_days = 14
+            elif ppy == 52:
+                buffer_days = 21
+            elif ppy == 12:
+                buffer_days = 92
+            elif ppy == 4:
+                buffer_days = 180
+            else:
+                buffer_days = 366
+
+            # Drop cashflow rows that are completely outside the returns range (with buffer)
+            start_ret, end_ret = returns_df.index[0], returns_df.index[-1]
+            mask_in_range = (cashflows_df.index >= start_ret - pd.Timedelta(days=buffer_days)) & (cashflows_df.index <= end_ret + pd.Timedelta(days=buffer_days))
+            if not mask_in_range.all():
+                cashflows_df = cashflows_df.loc[mask_in_range]
+
+            # Group by target periods (label at period end) and sum events in each bucket
+            grouped = cashflows_df.groupby(pd.Grouper(freq=target_freq, label='right', closed='right')).sum()
+
+            # Reindex grouped result to returns_df.index and fill zeros
+            cashflows_df = grouped.reindex(returns_df.index).fillna(0.0).astype(float)
+
+    # Validate cpi_series if present
+    diagnostics = {}
+    if cpi_series is not None:
+        # Basic type checks
+        if not isinstance(cpi_series, pd.Series):
+            raise TypeError("cpi_series must be a pandas Series")
+        if not isinstance(cpi_series.index, pd.DatetimeIndex):
+            raise TypeError("cpi_series must have a DatetimeIndex")
+        if (cpi_series <= 0).any():
+            raise ValueError("cpi_series must be positive")
+
+        # Infer frequency for diagnostics
+        try:
+            cpi_ppy = _infer_frequency_v1(cpi_series)
+        except Exception:
+            cpi_ppy = None
+        diagnostics['cpi_freq_inferred'] = cpi_ppy
+        diagnostics['cpi_original_index'] = cpi_series.index
+
+        # Conservative default: do not upsample. Use resampling only if requested.
+        from src.shared.standardize_data import resample_cpi_to_target
+
+        if cpi_resample_method is None:
+            cpi_resample_method = 'native'
+
+        diagnostics['cpi_resampling_method'] = cpi_resample_method
+        diagnostics['cpi_imputed'] = False
+        diagnostics['cpi_imputed_details'] = None
+
+        # If caller left method as 'native' but explicitly allowed imputation,
+        # attempt a conservative upsample (log-linear interpolation) when indexes differ.
+        if cpi_resample_method == 'native':
+            if allow_cpi_impute and not cpi_series.index.equals(returns_df.index):
+                # choose a conservative default upsampling method
+                chosen_method = 'log_interp'
+                try:
+                    aligned_cpi = resample_cpi_to_target(cpi_series, returns_df.index, method=chosen_method, allow_impute=True)
+                    diagnostics['cpi_resampling_method'] = chosen_method
+                    diagnostics['cpi_imputed'] = True
+                    diagnostics['cpi_imputed_details'] = {'method': chosen_method}
+                except Exception as e:
+                    raise ValueError(f"Failed to resample CPI with default method={chosen_method}: {e}")
+            else:
+                # leave cpi_series unchanged; caller may handle mismatched indexes when computing real returns
+                aligned_cpi = cpi_series
+        else:
+            # Request an aligned CPI series at returns_df.index or at least compatible frequency
+            try:
+                aligned_cpi = resample_cpi_to_target(cpi_series, returns_df.index, method=cpi_resample_method, allow_impute=allow_cpi_impute)
+                diagnostics['cpi_imputed'] = (cpi_resample_method in {'ffill', 'log_interp'})
+                diagnostics['cpi_imputed_details'] = {'method': cpi_resample_method}
+            except Exception as e:
+                raise ValueError(f"Failed to resample CPI with method={cpi_resample_method}: {e}")
+
+        # Final checks on aligned CPI
+        if aligned_cpi is not None and aligned_cpi.isnull().any():
+            # If imputed, allow NaNs only if imputation requested; otherwise raise
+            if not diagnostics.get('cpi_imputed', False):
+                raise ValueError("Aligned cpi_series contains NaNs; review CPI input or choose resampling method")
+
+        # Replace cpi_series with aligned version for downstream processing
+        cpi_series = aligned_cpi
+
+        # Backwards-compatible diagnostic alias for older callers/tests that expect
+        # the short key 'resampling_method' rather than the newer
+        # 'cpi_resampling_method'. Keep explicit check to avoid overwriting any
+        # preexisting user-provided diagnostics.
+        if 'cpi_resampling_method' in diagnostics and 'resampling_method' not in diagnostics:
+            diagnostics['resampling_method'] = diagnostics['cpi_resampling_method']
+
+    # === Validate & align rf_series (risk-free) if present ===
+    # Use the geometric aligner (downsample by compounding or upsample via log-linear interpolation).
+    if rf_series is not None:
+        try:
+            rf_aligned, rf_diag = align_rf_to_returns(
+                rf_series,
+                returns_df.index,
+                allow_impute=bool(rf_allow_impute or allow_cpi_impute),
+                impute_method=rf_impute_method,
+            )
+        except Exception as e:
+            raise ValueError(f"Failed to align rf_series to returns index: {e}") from e
+
+        # Merge diagnostics
+        if isinstance(rf_diag, dict):
+            diagnostics.update(rf_diag)
+
+        rf_series = rf_aligned
+
+    if return_diagnostics:
+        return returns_df, weights, cashflows_df, cpi_series, rf_series, diagnostics
+    
+
+    return returns_df, weights, cashflows_df, cpi_series, rf_series
+
+
+def downsample_rf_compound(rf_series: pd.Series, target_index: pd.DatetimeIndex) -> pd.Series:
+    """
+    Downsample a higher-frequency rf_series to the target periods by geometric compounding.
+
+    For each target period P (previous_target, target], compute:
+      f_P = prod_{t in P} (1 + r_t)
+      r_P = f_P - 1
+
+    Behavior: if no rf observations fall inside a target period, the result for that period is NaN.
+    """
+    if not isinstance(rf_series, pd.Series):
+        raise TypeError("rf_series must be a pandas Series")
+    if not isinstance(rf_series.index, pd.DatetimeIndex):
+        raise TypeError("rf_series must have a DatetimeIndex")
+
+    rf = rf_series.sort_index()
+    if rf.empty:
+        return pd.Series(index=target_index, dtype=float)
+
+    out = []
+    prev = None
+    for tgt in pd.DatetimeIndex(target_index):
+        if prev is None:
+            # include rf timestamps <= first target
+            mask = (rf.index <= tgt)
+        else:
+            mask = (rf.index > prev) & (rf.index <= tgt)
+
+        if not mask.any():
+            out.append(np.nan)
+        else:
+            factors = 1.0 + rf.loc[mask].astype(float)
+            if (factors <= 0).any():
+                raise ValueError("rf_series contains non-positive factors (1+rf) in a downsampling bucket; cannot compound")
+            prod = float(factors.prod())
+            out.append(prod - 1.0)
+
+        prev = tgt
+
+    return pd.Series(out, index=target_index, dtype=float)
+
+
+def upsample_rf_log_interp(rf_series: pd.Series, target_index: pd.DatetimeIndex, allow_extrapolate: bool = False) -> pd.Series:
+    """
+    Upsample a lower-frequency rf_series to target_index using log-linear interpolation on cumulative factors.
+
+    Steps:
+    - Build cumulative log-factor series L_s = cumsum(log1p(r_s)) at rf timestamps.
+    - Reindex L_s to the union of rf timestamps and target_index, interpolate L by time.
+    - Extract L at target_index and compute per-period rates via differences:
+         r_t = exp(L_t - L_{t-1}) - 1
+
+    Requirements/guards:
+    - All (1 + rf) must be positive (log defined).
+    - By default does not extrapolate beyond rf_series range; if target_index lies outside rf range and
+      allow_extrapolate=False an error is raised.
+    """
+    if not isinstance(rf_series, pd.Series):
+        raise TypeError("rf_series must be a pandas Series")
+    if not isinstance(rf_series.index, pd.DatetimeIndex):
+        raise TypeError("rf_series must have a DatetimeIndex")
+
+    rf = rf_series.sort_index().astype(float)
+    if rf.empty:
+        return pd.Series(index=target_index, dtype=float)
+
+    if (1.0 + rf <= 0).any():
+        raise ValueError("rf_series has values <= -1 (non-positive factors); cannot perform log interpolation")
+
+    # cumulative log-factor at source timestamps
+    log1p = np.log1p(rf)
+    cum_log = log1p.cumsum()
+
+    # union index for interpolation
+    union_index = pd.DatetimeIndex(sorted(set(cum_log.index).union(set(target_index))))
+    cum_log_union = cum_log.reindex(union_index)
+
+    # time-based linear interpolation (works on DatetimeIndex)
+    cum_log_interp = cum_log_union.interpolate(method='time')
+
+    # guard: ensure target range is within source unless extrapolate allowed
+    src_start, src_end = cum_log.index[0], cum_log.index[-1]
+    if not allow_extrapolate:
+        if target_index[0] < src_start or target_index[-1] > src_end:
+            raise ValueError("target_index falls outside rf_series coverage; enable extrapolation explicitly to proceed")
+
+    # extract cumulative log at target timestamps
+    L_target = cum_log_interp.reindex(target_index)
+
+    # compute per-period rates via differences of cumulative log
+    L_prev = L_target.shift(1)
+    delta = L_target - L_prev
+    # first period uses L_target[0] - 0 (anchor at zero)
+    if pd.isna(L_prev.iloc[0]):
+        L_prev.iloc[0] = 0.0
+        delta.iloc[0] = L_target.iloc[0]
+
+    rates = np.exp(delta) - 1.0
+    return pd.Series(rates.values, index=target_index, dtype=float)
+
+
+def align_rf_to_returns(rf_series: pd.Series, returns_index: pd.DatetimeIndex, allow_impute: bool = False, impute_method: str = 'log_interp') -> tuple:
+    """
+    Align rf_series to returns_index following the agreed policy.
+
+    Returns (rf_aligned, diagnostics)
+    diagnostics contains: rf_freq_inferred, rf_original_index, rf_resampling_method, rf_imputed (bool)
+    """
+    diagnostics = {}
+    if rf_series is None:
+        return None, diagnostics
+
+    if not isinstance(returns_index, pd.DatetimeIndex):
+        raise TypeError("returns_index must be a pandas DatetimeIndex")
+
+    # exact match -> pass-through
+    if rf_series.index.equals(returns_index):
+        diagnostics['rf_resampling_method'] = 'native'
+        diagnostics['rf_imputed'] = False
+        diagnostics['rf_original_index'] = rf_series.index
+        try:
+            diagnostics['rf_freq_inferred'] = _infer_frequency_v1(rf_series)
+        except Exception:
+            diagnostics['rf_freq_inferred'] = None
+        return rf_series.astype(float), diagnostics
+
+    # infer frequencies (ppy) to decide up/down
+    try:
+        rf_ppy = _infer_frequency_v1(rf_series)
+    except Exception:
+        rf_ppy = None
+    try:
+        rets_ppy = _infer_frequency_v1(returns_index.to_series() if hasattr(returns_index, 'to_series') else pd.Series(index=returns_index))
+    except Exception:
+        rets_ppy = None
+
+    diagnostics['rf_freq_inferred'] = rf_ppy
+    diagnostics['rf_original_index'] = rf_series.index
+
+    # If either inference missing, fallback to length comparison
+    if rf_ppy is None or rets_ppy is None:
+        # crude check: more source timestamps => downsample; fewer => upsample
+        if len(rf_series) > len(returns_index):
+            method = 'compound_down'
+        else:
+            method = 'log_interp_up'
+    else:
+        if rf_ppy > rets_ppy:
+            method = 'compound_down'
+        elif rf_ppy < rets_ppy:
+            method = 'log_interp_up'
+        else:
+            # same periodicity but different anchors -> attempt log_interp_up as safe route
+            method = 'log_interp_up'
+
+    diagnostics['rf_resampling_method'] = method
+    diagnostics['rf_imputed'] = False
+
+    if method == 'compound_down':
+        aligned = downsample_rf_compound(rf_series, returns_index)
+        return aligned, diagnostics
+
+    # upsample
+    if not allow_impute:
+        raise ValueError("rf_series index does not match returns index and imputation is disabled")
+    if impute_method != 'log_interp':
+        raise ValueError("unsupported impute_method; only 'log_interp' is allowed")
+
+    # When imputation/extrapolation is explicitly allowed by the caller, permit
+    # the log-linear upsampler to extrapolate beyond the RF source range. This
+    # is a controlled behaviour gated by the `allow_impute` flag and should be
+    # used with caution (documented in the public API).
+    aligned = upsample_rf_log_interp(rf_series, returns_index, allow_extrapolate=bool(allow_impute))
+    diagnostics['rf_imputed'] = True
+    diagnostics['rf_imputed_details'] = {'method': 'log_interp'}
+    return aligned, diagnostics
+
+
 # === Wealth & Yield Computation ===
 
 # (TESTED)
@@ -242,7 +957,7 @@ def compute_portfolio_wealth_path(portfolio_returns: pd.Series, initial_wealth: 
     """
     return _calculate_wealth_path(portfolio_returns, initial_wealth=initial_wealth, include_anchor=False)
 
-    return portfolio_wealth
+
 
 # (TESTED)
 def compute_real_wealth_path(
@@ -314,9 +1029,13 @@ def compute_real_wealth_path(
         else:
             real_wealth = nominal_wealth / cpi_factor
 
-    # Name
-    base_str = f"($ {base_date.strftime('%Y-%m')} base)"
-    real_wealth.name = f"Real Wealth {base_str}"
+    # Keep the returned Series name unset for provenance-free comparisons in tests.
+    # Legacy behaviour set a human-friendly name here; keep it None to avoid
+    # brittle string differences across callers.
+    try:
+        real_wealth.name = None
+    except Exception:
+        pass
 
     # Guess CPI source (external or DataFrame column)
     cpi_source = None

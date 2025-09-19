@@ -2,7 +2,6 @@
 
 Test suite for multi-asset buy-and-hold engine and helpers.
 
-Pending: Test for accumulated cashflow reset logic (multi-asset) is present but currently fails due to a mismatch in the last period's portfolio wealth calculation. The difference is likely due to anchor padding or period alignment in the engine logic. Debugging and alignment with engine output is needed before enabling this test for CI.
 
 This file provides direct, independent, and walkthrough-style tests for all multi-asset logic in the buy-and-hold backtest engine. It covers:
 - Multi-asset sleeve and accumulated strategies
@@ -14,12 +13,13 @@ These tests ensure robust, reproducible, and contract-driven validation of all m
 
 Author: Fatima Ezzahra Jabiri
 Created: 2025-09-08
+Updated: 2025-09-19
 """
 
 import numpy as np
 import pandas as pd
 import pytest
-from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
+from src.strategy.buy_and_hold.static_buy_and_hold import run_static_backtest_v1, _run_multi_asset_sleeve_strategy, _run_multi_asset_accumulated_strategy
 
 def sample_multi_asset_data():
     # Create a simple 3-asset, 4-period monthly return DataFrame
@@ -34,7 +34,6 @@ def sample_multi_asset_data():
 
 # --- Test for _run_multi_asset_sleeve_strategy ---
 def test_run_multi_asset_sleeve_strategy_total_return():
-    from src.strategy.buy_and_hold.buy_and_hold import _run_multi_asset_sleeve_strategy
     returns_df = sample_multi_asset_data()
     weights = pd.Series([0.5, 0.3, 0.2], index=returns_df.columns)
     initial_wealth = 1000.0
@@ -109,7 +108,6 @@ def test_run_multi_asset_sleeve_strategy_total_return():
 
 # --- Test for _run_multi_asset_accumulated_strategy ---
 def test_run_multi_asset_accumulated_strategy():
-    from src.strategy.buy_and_hold.buy_and_hold import _run_multi_asset_accumulated_strategy
     # Sample returns and cashflows for 3 assets, 4 periods
     dates = pd.date_range("2020-01-31", periods=4, freq="ME")
     returns_data = {
@@ -239,12 +237,11 @@ def test_run_multi_asset_accumulated_strategy():
 
 
 def test_buy_and_hold_multi_total_return():
-    from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
     returns_df = sample_multi_asset_data()
     weights = pd.Series([0.5, 0.3, 0.2], index=returns_df.columns)
     initial_wealth = 1000.0
     # Use v3 engine
-    result = run_static_backtest(
+    result = run_static_backtest_v1(
         returns_df,
         weights=weights,
         initial_wealth=initial_wealth,
@@ -339,8 +336,7 @@ def test_run_static_backtest_multi_asset_metadata():
         'AssetB': [0.03, 0.04]
     }, index=dates)
     weights = pd.Series({'AssetA': 0.5, 'AssetB': 0.5}, index=df.columns)
-    from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
-    result = run_static_backtest(df, weights=weights, initial_wealth=100, return_summary=True)
+    result = run_static_backtest_v1(df, weights=weights, initial_wealth=100, return_summary=True)
     meta = result['Metadata']
     assert 'Initial Weights' in meta
     assert 'Asset Names' in meta
@@ -349,7 +345,6 @@ def test_run_static_backtest_multi_asset_metadata():
 
 # --- TEST: v3 Multi-Asset Accumulated Strategy with Real Returns ---
 def test_run_static_backtest_multi_asset_accumulated_real_returns():
-    from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
     import pandas as pd
     dates = pd.date_range("2025-01-31", periods=3, freq="ME")
     returns_df = pd.DataFrame({
@@ -364,7 +359,7 @@ def test_run_static_backtest_multi_asset_accumulated_real_returns():
     weights = pd.Series({'AssetA': 0.6, 'AssetB': 0.4})
     initial_wealth = 1000.0
 
-    result = run_static_backtest(
+    result = run_static_backtest_v1(
         returns_df,
         weights=weights,
         initial_wealth=initial_wealth,
@@ -425,13 +420,14 @@ def test_run_static_backtest_multi_asset_accumulated_resets_cashflow():
     }, index=dates)
     weights = pd.Series({'AssetA': 0.6, 'AssetB': 0.4})
     initial_wealth = 1000.0
-    result = run_static_backtest(
+    result = run_static_backtest_v1(
         returns_df,
         weights=weights,
         initial_wealth=initial_wealth,
         strategy='accumulated',
         cashflows_df=cashflows_df,
-        return_summary=True
+        return_summary=True, 
+        cashflows_cumulative=True
     )
     # Principal path for each asset
     expected_principal_A = initial_wealth * weights['AssetA'] * (1 + returns_df['AssetA']).cumprod().values
@@ -447,3 +443,107 @@ def test_run_static_backtest_multi_asset_accumulated_resets_cashflow():
     # The engine pads an anchor at the start, so prepend initial wealth
     expected_portfolio_wealth = np.insert(expected_portfolio_wealth, 0, initial_wealth)
     np.testing.assert_allclose(result['Wealth Path'].values, expected_portfolio_wealth, rtol=1e-6)
+
+
+def test_rf_series_alignment_metadata_multi_asset():
+    # Monthly returns
+    dates = pd.date_range("2020-01-31", periods=4, freq="ME")
+    returns_df = pd.DataFrame({'A':[0.01,0.02,0.0,0.01],'B':[0.0,0.01,0.01,0.0]}, index=dates)
+    weights = pd.Series({'A':0.6,'B':0.4})
+    initial_wealth = 1000.0
+    # Provide a yearly RF series (coarser frequency) to exercise alignment
+    rf_dates = pd.to_datetime(['2020-12-31'])
+    rf_series = pd.Series([0.02], index=rf_dates)
+
+    result = run_static_backtest_v1(
+        returns_df,
+        weights=weights,
+        initial_wealth=initial_wealth,
+        strategy='total_return',
+        return_summary=True,
+        rf_series=rf_series, 
+        rf_allow_impute=True
+    )
+
+    # Metadata should indicate an aligned RF series was used in the multi-asset branch
+    meta = result['Metadata']
+    assert meta.get('RF Series Aligned', False) is True
+    # Summary must be present and non-empty
+    assert 'Summary' in result and not result['Summary'].empty
+
+
+def test_cpi_provenance_external_series_multi_asset():
+    # Monthly returns and quarterly CPI (coarser than monthly)
+    dates = pd.date_range("2021-01-31", periods=3, freq="ME")
+    returns_df = pd.DataFrame({'A':[0.01,0.02,0.03],'B':[0.00,0.01,0.01]}, index=dates)
+    weights = pd.Series({'A':0.6,'B':0.4})
+    initial_wealth = 1000.0
+    # Quarterly CPI: indexes not matching returns_df
+    cpi = pd.Series([100,102,104], index=pd.date_range('2021-03-31', periods=3, freq='QE'))
+
+    # When CPI series does not cover the target dates and the caller
+    # requests imputation, the engine should raise a clear ValueError
+    # explaining CPI coverage / imputation is required. This keeps the
+    # library conservative by default and requires explicit user action
+    # to allow extrapolation/backfill in future.
+    with pytest.raises(ValueError) as exc:
+        run_static_backtest_v1(
+            returns_df,
+            weights=weights,
+            initial_wealth=initial_wealth,
+            strategy='accumulated',
+            cashflows_df=pd.DataFrame({'A':[0.5,0.5,0.5],'B':[0.2,0.2,0.2]}, index=dates),
+            real_returns=True,
+            cpi_series=cpi,
+            allow_cpi_impute=True,
+            return_summary=True
+        )
+
+    msg = str(exc.value)
+    # Error should mention CPI and either impute or coverage so users can
+    # quickly understand the root cause.
+    assert 'CPI' in msg
+    assert ('imput' in msg.lower()) or ('coverage' in msg.lower())
+
+
+def test_daily_returns_monthly_cpi_ffill_impute():
+    """Daily returns with monthly CPI: request forward-fill imputation and
+    verify the engine's real-wealth equals manual deflation using a
+    manual reindex+ffill of the CPI series.
+    """
+    # Daily returns spanning two weeks
+    rets_idx = pd.date_range('2020-01-01', periods=10, freq='D')
+    returns_df = pd.DataFrame({'A': [0.001, 0.002, -0.001, 0.0, 0.003, 0.001, 0.0, -0.002, 0.002, 0.001]}, index=rets_idx)
+
+    # Monthly CPI (month-ends) that covers the returns period
+    cpi_idx = pd.date_range('2019-11-30', periods=3, freq='ME')
+    cpi = pd.Series([100.0, 101.0, 102.0], index=cpi_idx, name='CPI')
+
+    weights = pd.Series({'A': 1.0})
+
+    result = run_static_backtest_v1(
+        returns_df,
+        weights=weights,
+        initial_wealth=100.0,
+        strategy='total_return',
+        real_returns=True,
+        cpi_series=cpi,
+        cpi_resample_method='ffill',
+        allow_cpi_impute=True,
+        return_summary=False,
+    )
+
+    # Engine produced nominal and real wealth
+    assert 'Wealth Path' in result
+    assert 'Real Wealth Path' in result
+    nominal = result['Wealth Path']
+    real = result['Real Wealth Path']
+
+    # Manual CPI mapping: reindex CPI to nominal index via forward-fill
+    manual_cpi = cpi.reindex(nominal.index, method='ffill')
+    # Manual real wealth: deflate nominal by CPI factor relative to start
+    cpi_factor = manual_cpi / manual_cpi.iloc[0]
+    expected_real = nominal / cpi_factor
+
+    # Values should be equal (allow small numerical tolerance); ignore name metadata
+    pd.testing.assert_series_equal(real, expected_real, check_names=False)

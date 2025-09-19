@@ -37,7 +37,7 @@ This directory contains comprehensive, contract-driven tests for the buy-and-hol
 
 **Legacy integration tests have been removed.** All tests now target the unified `run_static_backtest` engine, which returns a `BnHVecResult` dataclass object. All result fields should be accessed as attributes (e.g., `result.wealth`, `result.summary`).
 
-All tests pass as of **2025-08-30**.
+All tests pass as of **2025-09-19**.
 
 ## Running the Tests
 

@@ -11,13 +11,16 @@ These tests ensure robust, reproducible, and contract-driven validation of all s
 
 Author: Fatima Ezzahra Jabiri
 Created: 2025-09-08
+Updated: 2025-09-19
+
+Tests passed: 2025-09-19
 """
 
 import pytest
 import numpy as np
 import pandas as pd
-from src.strategy.buy_and_hold.buy_and_hold import _run_single_asset_accumulated_strategy
-from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
+from src.strategy.buy_and_hold.static_buy_and_hold import _run_single_asset_accumulated_strategy
+from src.strategy.buy_and_hold.static_buy_and_hold import run_static_backtest_v1 as run_static_backtest
 
 def test_run_single_asset_accumulated_strategy_equity():
     # Create a simple DataFrame for an equity asset with periodic dividends
@@ -111,7 +114,8 @@ def test_run_static_backtest_basic_equity_returns():
     summary = result['Summary']
     assert isinstance(summary, pd.DataFrame)
     # Only require a subset of key columns to be present for robustness
-    required_cols = {"Asset", "Max Drawdown", "Sharpe Ratio"}
+    # summary helper now emits 'Annualised Sharpe Ratio' (british spelling)
+    required_cols = {"Asset", "Max Drawdown", "Annualised Sharpe Ratio"}
     assert required_cols.issubset(set(summary.columns))
     # Metadata checks
     assert 'Metadata' in result
@@ -137,7 +141,8 @@ def test_run_static_backtest_accumulated_equity():
     summary = result['Summary']
     assert isinstance(summary, pd.DataFrame)
     # Only require a subset of key columns to be present for robustness
-    required_cols = {"Asset", "Max Drawdown", "Sharpe Ratio"}
+    # summary helper now emits 'Annualised Sharpe Ratio' (british spelling)
+    required_cols = {"Asset", "Max Drawdown", "Annualised Sharpe Ratio"}
     assert required_cols.issubset(set(summary.columns))
     # Metadata checks
     assert 'Metadata' in result
@@ -171,7 +176,7 @@ def test_run_static_backtest_total_return_equity():
     summary = result['Summary']
     assert isinstance(summary, pd.DataFrame)
     # Only require a subset of key columns to be present for robustness
-    required_cols = {"Asset", "Max Drawdown", "Sharpe Ratio"}
+    required_cols = {"Asset", "Max Drawdown", "Annualised Sharpe Ratio"}
     assert required_cols.issubset(set(summary.columns))
     # Metadata checks
     assert 'Metadata' in result
