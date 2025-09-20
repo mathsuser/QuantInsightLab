@@ -14,8 +14,16 @@ Features:
 Usage:
     python scripts/fetch_ssga_holdings.py --tickers XLK XLF XLV --date 2024-12-31
 
+Default usage:
+
+Tickers: XLB XLC XLE XLF XLI XLK XLP XLRE XLSR XLU XLV XLY
+Date (optional): YYYY-MM-DD (defaults to today if omitted) 
+
+
+    
 Author: Fatima-Ezzahra Jabiri
 Date: 2025 - 06 - 04
+Updated: 2025 - 09 - 19
 """
 
 import os
@@ -25,6 +33,7 @@ from datetime import datetime
 from typing import Optional
 import argparse
 
+DEFAULT_TICKERS = ["XLB","XLC","XLE","XLF","XLI","XLK","XLP","XLRE","XLSR","XLU","XLV","XLY"]
 
 def download_holdings(etf_ticker: str, date: Optional[datetime] = None, save_dir: str = "data/raw") -> Optional[str]:
     """
@@ -38,13 +47,17 @@ def download_holdings(etf_ticker: str, date: Optional[datetime] = None, save_dir
     Returns:
     - file_path (str): Path to the saved Excel file, or None if failed.
     """
-    os.makedirs(save_dir, exist_ok=True)
-    url = f"https://www.ssga.com/us/en/intermediary/library-content/products/fund-data/etfs/us/holdings-daily-us-en-{etf_ticker.lower()}.xlsx"
+    # Save raw files under a dated subdirectory for provenance
     if date is None:
         date = datetime.today()
     date_str = date.strftime('%Y%m%d')
+    dated_raw_dir = os.path.join(save_dir, f"us_equities_tickers_{date_str}")
+    os.makedirs(dated_raw_dir, exist_ok=True)
+    url = f"https://www.ssga.com/us/en/intermediary/library-content/products/fund-data/etfs/us/holdings-daily-us-en-{etf_ticker.lower()}.xlsx"
+    if date is None:
+        date = datetime.today()
     file_name = f"{date_str}_{etf_ticker.upper()}.xlsx"
-    file_path = os.path.join(save_dir, file_name)
+    file_path = os.path.join(dated_raw_dir, file_name)
 
     response = requests.get(url)
     if response.status_code == 200:
@@ -95,12 +108,14 @@ def save_ticker_list(df: pd.DataFrame, etf_ticker: str, date: Optional[datetime]
     Returns:
     - file_path (str): Path to saved text file, or None if failed.
     """
-    os.makedirs(save_dir, exist_ok=True)
+    # Save processed outputs under a dated subdirectory for easy lookup
     if date is None:
         date = datetime.today()
     date_str = date.strftime('%Y%m%d')
+    dated_processed_dir = os.path.join(save_dir, f"us_equities_tickers_{date_str}")
+    os.makedirs(dated_processed_dir, exist_ok=True)
     file_name = f"{date_str}_{etf_ticker.upper()}_tickers.txt"
-    file_path = os.path.join(save_dir, file_name)
+    file_path = os.path.join(dated_processed_dir, file_name)
     try:
         tickers = df['Ticker'].dropna().astype(str).unique()
         with open(file_path, 'w') as f:
@@ -115,7 +130,7 @@ def save_ticker_list(df: pd.DataFrame, etf_ticker: str, date: Optional[datetime]
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Download and process SSGA ETF holdings.")
-    parser.add_argument('--tickers', nargs='+', required=True, help="List of ETF tickers (e.g., XLK XLF XLV)")
+    parser.add_argument('--tickers', nargs='+', default=DEFAULT_TICKERS, help="List of ETF tickers (e.g., XLK XLF XLV)")
     parser.add_argument('--date', type=str, help="Date in YYYY-MM-DD format (optional)")
     return parser.parse_args()
 

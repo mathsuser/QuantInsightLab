@@ -4,6 +4,8 @@ analysis/
 tools/drafts/
 tools/AI_prompts/
 tools/enhancements/
+data/raw/fallback_cache_20250919/
+.github/
 
 .DS_Store
 # Byte-compiled / optimized / DLL files

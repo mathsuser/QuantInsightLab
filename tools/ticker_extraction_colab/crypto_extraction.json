@@ -1,0 +1,75 @@
+{
+  "all_crypto_tickers": [
+    "ADA-USD",
+    "BCH-USD",
+    "BTC-USD",
+    "DOGE-USD",
+    "DOT-USD",
+    "ETH-USD",
+    "LINK-USD",
+    "LTC-USD",
+    "SOL-USD",
+    "XRP-USD"
+  ],
+  "by_asset": {
+    "crypto": [
+      "ADA-USD",
+      "BCH-USD",
+      "BTC-USD",
+      "DOGE-USD",
+      "DOT-USD",
+      "ETH-USD",
+      "LINK-USD",
+      "LTC-USD",
+      "SOL-USD",
+      "XRP-USD"
+    ]
+  },
+  "asset_details": {
+    "ADA-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "BCH-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "BTC-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "DOGE-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "DOT-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "ETH-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "LINK-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "LTC-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "SOL-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    },
+    "XRP-USD": {
+      "source": "manual",
+      "note": "Canonical list of crypto tickers available via Yahoo Finance used by extract_crypto.py. Maintained in-repo to avoid external rate limits."
+    }
+  },
+  "metadata": {
+    "generated_at": "2025-09-20T08:44:31.398068Z",
+    "source_file": "/Users/fatima.ezzahra.jabiri/Desktop/QuantInsightLab/data/raw/crypto_list.json",
+    "row_count": 10
+  }
+}
