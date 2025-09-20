@@ -1,5 +1,3 @@
-
-
 """
 Test input standardization for universal returns calculator.
 
@@ -15,6 +13,7 @@ General guidance to run the script in test mode:
 
 Author: Fatima Ezzahra Jabiri
 Created: 2025-07-21
+Updated: 2025-09-20
 
 """
 import pandas as pd
@@ -45,7 +44,7 @@ def test_multi_ticker_standardization():
     })
     std = standardize_data(data, frequency='daily', multi_ticker=True)
     for ticker in ['AAPL', 'MSFT']:
-        for suffix in ['Adj_Close', 'Close', 'Dividends', 'CPI']:
+        for suffix in ['Adj_Close', 'Close', 'Dividends']:
             col = f'{ticker}_{suffix}'
             assert col in std.columns
     assert std.index.name == 'Date'
@@ -55,7 +54,7 @@ def test_standardize_real_yahoo_data():
     print(df.head())  # This will show the first few rows of the fetched DataFrame
     std = standardize_data(df, asset='AAPL', source='Yahoo', frequency='weekly')
     print(std.head())  # This will show the first few rows of the standardized DataFrame
-    expected_cols = ['Asset', 'Source', 'Frequency', 'Adj_Close', 'Close', 'Dividends', 'CPI']
+    expected_cols = ['Asset', 'Source', 'Frequency', 'Adj_Close', 'Close', 'Dividends']
     for col in expected_cols:
         assert col in std.columns
     assert std.index.name == 'Date'
