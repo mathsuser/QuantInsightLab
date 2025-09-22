@@ -2,12 +2,12 @@
 extract_etfs.py
 --------------------------------
 Purpose:
-Extract index/ETF tickers from the repository's `data/raw/asset_universe.json` and
+Extract index/ETF tickers from the repository's `data/raw/index_etfs.json` and
 emit a small JSON manifest consumed by the Colab fetcher.
 
 Dependencies & requirements:
 - Python 3.8+
-- `data/raw/asset_universe.json` must exist in the repository (path is resolved
+- `data/raw/index_etfs.json` must exist in the repository (path is resolved
     using several fallbacks so the script can be executed from different CWDs).
 
 Outputs:
@@ -48,7 +48,7 @@ def resolve_source(path: str) -> str:
 
 
 # Load asset universe
-source_path = resolve_source(os.path.join('..', '..', 'data', 'raw', 'asset_universe.json'))
+source_path = resolve_source(os.path.join('..', '..', 'data', 'raw', 'index_etfs.json'))
 with open(source_path, 'r') as f:
     universe = json.load(f)
 
