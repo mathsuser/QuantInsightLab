@@ -62,7 +62,7 @@ from src.performance.compute_returns_universal import compute_returns_universal
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_RAW = REPO_ROOT / 'data' / 'raw'
-FALLBACK_GLOB_PREFIX = DATA_RAW / 'fallback_cache'
+FALLBACK_GLOB_PREFIX = DATA_RAW / 'fallback_cache_20250919'
 
 LOG = logging.getLogger('fetch_asset_data')
 MAIN_ARGS: argparse.Namespace | None = None
@@ -450,7 +450,7 @@ def main():
     
 
     if resolved:
-        fetcher = UniversalYahooFetcher()
+        fetcher = UniversalYahooFetcher(str(FALLBACK_GLOB_PREFIX))
         for frequency in frequencies:
             LOG.info('Processing frequency: %s', frequency)
             for ac, info in resolved.items():
