@@ -9,6 +9,11 @@ This file is a compact, modular replacement for the original notebook cell.
 Use `run_backtester_engine(df, initial_wealth, rf_series, cpi_series, sp500_df)`
 to render the UI inside a notebook. The file provides clear helper functions
 where you can paste the original cell logic if desired.
+
+Future enhancements: 
+- Allow user to specify benchmark weights (e.g., equal-weighted basket of S&P500 stocks).
+- Allow user to specify custom benchmark (e.g., other ETFs or indices).
+- Add the accumulated strategy, basic strategy. 
 """
 
 from __future__ import annotations
@@ -35,17 +40,17 @@ from IPython.display import display, clear_output
 # Adapters (thin wrappers) - replace or import your real helpers here
 # ---------------------------------------------------------------------------
 def run_portfolio_backtest(df: pd.DataFrame, weights: pd.Series, start_date, end_date,
-                           initial_wealth: float = 1.0, rf_series=None, cpi_series=None) -> dict:
+                           initial_wealth: float = 1.0, rf_series=None, cpi_series=None, cpi_resample_method='native', **engine_kwargs) -> dict:
     """Run the existing static backtest with the provided inputs.
 
     This is a thin adapter around your `run_static_backtest` function.
     """
     try:
-        from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
+        from src.strategy.buy_and_hold.static_buy_and_hold import run_static_backtest_v1
     except Exception:
         raise RuntimeError("run_static_backtest not available; import error")
 
-    return run_static_backtest(
+    return run_static_backtest_v1(
         df=df,
         weights=weights,
         start_date=start_date,
@@ -55,20 +60,140 @@ def run_portfolio_backtest(df: pd.DataFrame, weights: pd.Series, start_date, end
         return_summary=True,
         track_weights=True,
         rf_series=rf_series,
-        cpi_series=cpi_series
+        cpi_series=cpi_series,
+        allow_cpi_impute=True,
+        cpi_resample_method=cpi_resample_method,
+        **engine_kwargs
     )
 
+# ---------------------------------------------------------------------------
+# Some helpers
 
-def run_sp500_backtest(sp500_df: pd.DataFrame, start_date, end_date, initial_wealth: float = 1.0) -> dict:
-    """Run a benchmark backtest for the S&P500 using the same backtest adapter signature.
 
-    Returns the same result dict as `run_portfolio_backtest` so the UI can merge summaries.
+def _detect_tr_col(df: pd.DataFrame):
+    for c in df.columns:
+        cl = c.lower()
+        if 'total return index' in cl or 'total_return_index' in cl or cl.startswith('tr'):
+            return c
+    return None
+def align_sp500_to_target_index(sp_df: pd.DataFrame, target_index: pd.DatetimeIndex) -> pd.DataFrame:
     """
-    if sp500_df is None:
-        raise RuntimeError("sp500_df is not provided to the benchmark adapter")
-    return run_portfolio_backtest(sp500_df, weights=pd.Series([1.0], index=["S&P500"]),
-                                  start_date=start_date, end_date=end_date, initial_wealth=initial_wealth,
-                                  rf_series=None, cpi_series=None)
+    Return a DataFrame of S&P period returns aligned to target_index.
+
+    Accepts sp_df which may contain either:
+      - 'Total Return Index' (cumulative index), or
+      - returns series (per-period returns).
+
+    Strategy:
+      - If TR index present: reindex it to target_index with forward-fill, then compute pct_change() to get returns.
+      - If returns present at coarser freq: compound to target periods when downsampling.
+      - If returns present at finer freq: resample via compound to target freq (aggregate).
+      - If frequencies are equal/unknown: conservative reindex+ffill treating values as returns.
+
+    Notes:
+      - If source index already equals target_index, return the series unchanged.
+      - First target period handled against the last available TR strictly prior to the first target stamp
+        (falls back to baseline 1.0 when none exists).
+    """
+    if not isinstance(sp_df.index, pd.DatetimeIndex):
+        raise TypeError("sp_df index must be a DatetimeIndex")
+
+    # Fast path: identical grid → return untouched copy
+    if sp_df.index.equals(target_index):
+        return sp_df.copy()
+
+    sp = sp_df.copy()
+
+    # 1) TR index
+    tr_col = _detect_tr_col(sp)
+    if tr_col is not None:
+        tr = sp[[tr_col]].astype(float)
+    else:
+        rets = sp.astype(float).fillna(0.0)
+        tr = (1.0 + rets).cumprod()
+        # if multiple return columns, cumprod each; keep them all
+
+    # 2) Make TR cover both source and target stamps
+    union_idx = tr.index.union(target_index)
+    tr_u = tr.reindex(union_idx).ffill()
+    
+    
+    # Heuristic: compare typical step (median delta) to guess finer/coarser
+    def median_step(ix):
+        d = pd.Series(ix[1:] - ix[:-1], index=ix[1:])
+        return d.median() if len(d) else pd.Timedelta(days=0)
+
+
+    src_step = median_step(tr.index)
+    tgt_step = median_step(target_index)
+
+    # Finer (source) -> Coarser (target): aggregate by compounding via TR
+
+    if src_step > pd.Timedelta(0) and tgt_step > pd.Timedelta(0) and src_step < tgt_step:
+
+        # Try to resample TR to the target freq if available; else fall back to direct reindex
+        if hasattr(target_index, 'freq') and target_index.freq is not None:
+            tr_resampled = (
+                tr.reindex(tr.index.union(target_index))
+                  .resample(target_index.freq)
+                  .last()
+            )
+        else:
+            tr_resampled = tr
+
+        # Ensure exact target stamps present (forward-fill within the coarse grid)
+        try:
+            tr_resampled = tr_resampled.reindex(target_index, method='ffill')
+        except Exception:
+            tr_resampled = tr.reindex(target_index, method='ffill')
+
+        # Compute period returns from the TR index. If the resampled TR has
+        # only a single row (or the first pct_change is NaN) pandas.pct_change
+        # will yield NaNs — replace the first-period NaN with a sensible
+        # return computed against the last available TR value prior to the
+        # target index or baseline=1.0.
+        rets = tr_resampled.pct_change()
+        if rets.shape[0] >= 1:
+            first_row_na = rets.iloc[0].isna()
+            if first_row_na.any():
+                first_target_ts = target_index[0]
+                baseline = None
+                try:
+                    resampled_tr = tr.resample(target_index.freq).last()
+                    prev_resampled = resampled_tr[resampled_tr.index < first_target_ts]
+                    if not prev_resampled.empty:
+                        baseline = prev_resampled.iloc[-1]
+                except Exception:
+                    baseline = None
+
+                if baseline is None:
+                    baseline = pd.Series(1.0, index=tr_resampled.columns)
+
+                computed_first = (tr_resampled.iloc[0] / baseline - 1.0).fillna(0.0)
+                rets.iloc[0] = rets.iloc[0].fillna(computed_first)
+
+        return rets.fillna(0.0)
+
+    # Coarser (source) -> Finer (target): build TR, forward-fill onto the
+    # fine target grid and take pct_change on the fine grid. This produces
+    # step-like returns (zeros between source stamps) unless a geometric
+    # upsample is requested elsewhere.
+    if src_step > pd.Timedelta(0) and tgt_step > pd.Timedelta(0) and src_step > tgt_step:
+        tr_tgt = tr.reindex(target_index, method='ffill')
+        rets_tgt = tr_tgt.pct_change().fillna(0.0)
+        return rets_tgt
+
+
+    # Unknown/equal frequency: conservative fallback (treat values as returns, ffill gaps)
+    return sp.reindex(target_index, method='ffill').fillna(0.0)
+
+
+
+
+    
+
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +330,7 @@ def reset_equal(sliders_box: widgets.VBox) -> None:
 # ---------------------------------------------------------------------------
 # Small utilities
 # ---------------------------------------------------------------------------
+
 def _to_series(x) -> t.Optional[pd.Series]:
     if x is None:
         return None
@@ -220,6 +346,56 @@ def _to_series(x) -> t.Optional[pd.Series]:
     if isinstance(x, pd.Series):
         return x
     return pd.Series({'value': x})
+
+
+def _infer_periods_per_year_from_index(index: pd.Index) -> int:
+    """Infer periods per year from a DatetimeIndex.
+
+    Heuristic:
+    - Try pandas.infer_freq and map common freq strings.
+    - Fallback to median delta (days) mapping.
+    """
+    try:
+        freq = pd.infer_freq(index)
+    except Exception:
+        freq = None
+
+    if freq:
+        freq = freq.upper()
+        if freq.startswith('A') or freq.startswith('Y'):
+            return 1
+        if freq.startswith('Q'):
+            return 4
+        if freq.startswith('M'):
+            return 12
+        if freq.startswith('W'):
+            return 52
+        if freq.startswith('B') or freq.startswith('D'):
+            # Business/daily -> assume trading days
+            return 252
+
+    # Fallback: use median delta in days
+    if len(index) < 2:
+        return 12
+    try:
+        # Convert index to a Series of timestamps and compute diffs
+        idx_ts = pd.DatetimeIndex(index).to_series()
+        deltas = idx_ts.diff().dropna().map(lambda x: x.days if hasattr(x, 'days') else float(x))
+    except Exception:
+        # Fallback if index cannot be coerced to DatetimeIndex
+        return 12
+    if deltas.empty:
+        return 12
+    med = deltas.median()
+    if med <= 1.5:
+        return 252
+    if med <= 8:
+        return 52
+    if med <= 40:
+        return 12
+    if med <= 120:
+        return 4
+    return 1
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +441,8 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
     rf_series = state.get('rf_series', None)
     cpi_series = state.get('cpi_series', None)
     sp500_df = state.get('sp500_df', None)
+
+
 
     # Score assets to pick top-k. Accept an optional `allowed` list so when the
     # user explicitly selects a subset we only score within that subset. This
@@ -380,10 +558,48 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
                     else:
                         weights_run = weights_run / weights_run.sum()
 
-                new_res = run_portfolio_backtest(df_run, weights_run, start_date, end_date,
-                                                initial_wealth=initial_wealth, rf_series=rf_series, cpi_series=cpi_series)
+                # Build engine kwargs including inferred or provided periods_per_year
+                engine_kwargs_eff = dict(state.get('engine_kwargs', {}))
+                # ensure default flags are present but allow caller-specified engine_kwargs to override
+                engine_kwargs_eff.setdefault('periods_per_year', state.get('periods_per_year'))
+                engine_kwargs_eff.setdefault('unit', 'per share')
+                
+                try:
+                    from src.strategy.buy_and_hold.static_buy_and_hold import run_static_backtest_v1
+                except Exception:
+                    print("Error: run_static_backtest not available; import error")
+                    return
+                
+
+
+                new_res = run_static_backtest_v1(
+                    df_run,
+                    weights=weights_run,
+                    initial_wealth=initial_wealth,
+                    start_date=start_date,
+                    end_date=end_date,
+                    real_returns=True,
+                    return_summary=True,
+                    strategy="total_return",
+                    cpi_series=cpi_series,
+                    rf_series=rf_series,
+                    allow_cpi_impute=True,
+                    cpi_resample_method='native',
+                    **engine_kwargs_eff
+                )
+
                 nom = new_res['Wealth Path']
-                real = new_res.get('Real Wealth Path', nom)
+                # Prefer an externally provided real wealth series when present
+                ext_real = state.get('real_wealth_series', None)
+                if ext_real is not None:
+                    try:
+                        # reindex/align external real series to nominal wealth index
+                        real = ext_real.reindex(nom.index).astype(float)
+                    except Exception:
+                        # If alignment fails, fall back to engine-computed or nominal
+                        real = new_res.get('Real Wealth Path', nom)
+                else:
+                    real = new_res.get('Real Wealth Path', nom)
                 wdf = pd.DataFrame({"Nominal Wealth ($)": nom, "Real Wealth ($)": real}, index=nom.index)
 
                 # Precompute contributions so nested renderers/closures can access it safely
@@ -400,17 +616,26 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
                 # optionally add S&P 500 nominal series if available and requested
                 if include_sp500_cb.value and sp500_df is not None:
                     try:
-                        from src.strategy.buy_and_hold.buy_and_hold import run_static_backtest
-                        sp_rets = sp500_df[['CPI', 'Total Monthly Return', 'Total Return Index']].copy()
-                        sp_res = run_static_backtest(
+                        sp_rets = sp500_df.copy()
+                        # Pass the same engine kwargs to the S&P backtest so reporting uses the same periods_per_year
+                        sp_engine_kwargs = dict(state.get('engine_kwargs', {}))
+                        sp_engine_kwargs.setdefault('periods_per_year', state.get('periods_per_year'))
+                        sp_engine_kwargs.setdefault('unit', 'per share')
+                        sp_rets = align_sp500_to_target_index(sp500_df, df_run.index)
+                        sp_res = run_static_backtest_v1(
                             sp_rets,
+                            weights=weights_run,  # use the same weights as the portfolio for fair comparison
                             initial_wealth=1.0,
                             start_date=start_date,
                             end_date=end_date,
                             real_returns=True,
                             return_summary=True,
                             strategy="total_return",
-                            cpi_series=None
+                            cpi_series=cpi_series,
+                            rf_series=rf_series,
+                            allow_cpi_impute=True,
+                            cpi_resample_method='native',
+                            **sp_engine_kwargs
                         )
                     except Exception as e:
                         print("S&P backtest error:", e)
@@ -424,10 +649,12 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
 
                 cols = ["Nominal Wealth ($)", "Real Wealth ($)"]
                 labels = ["Nominal Wealth ($)", "Real Wealth ($, CPI-adjusted)"]
-                if 'S&P 500 Nominal ($)' in wdf.columns:
+                # Only include S&P series in the plot if the S&P backtest completed
+                # successfully and produced results (sp_res is not None).
+                if sp_res is not None and 'S&P 500 Nominal ($)' in wdf.columns:
                     cols.append('S&P 500 Nominal ($)')
                     labels.append('S&P 500')
-                if 'S&P 500 Real ($)' in wdf.columns:
+                if sp_res is not None and 'S&P 500 Real ($)' in wdf.columns:
                     cols.append('S&P 500 Real ($)')
                     labels.append('S&P 500 (CPI-adjusted)')
 
@@ -549,7 +776,10 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
 # Public entrypoint
 # ---------------------------------------------------------------------------
 def run_backtester_engine(df: pd.DataFrame, initial_wealth: float = 1.0,
-                           rf_series=None, cpi_series=None, sp500_df: pd.DataFrame | None = None) -> dict:
+                           rf_series=None, cpi_series=None, sp500_df=None,
+                           real_wealth_series: pd.Series | None = None,
+                           periods_per_year: int | None = None,
+                           **engine_kwargs) -> dict:
     """Create widgets, wire callbacks and display the interactive backtester UI.
 
     Returns a small dict with references to widgets and state so callers can
@@ -558,13 +788,22 @@ def run_backtester_engine(df: pd.DataFrame, initial_wealth: float = 1.0,
     dates = df.index.astype(str).tolist()
     tickers = df.columns.tolist()
     widgets_dict = build_widgets(dates, tickers)
+    # Infer periods_per_year if not provided by caller
+    ppy = periods_per_year if periods_per_year is not None else _infer_periods_per_year_from_index(df.index)
+
+    # Merge caller-provided engine kwargs with UI-level CPI controls. Caller engine_kwargs win.
+    merged_engine_kwargs = dict(engine_kwargs)
+    
     state = {
         'df': df,
         'tickers': tickers,
         'initial_wealth': initial_wealth,
         'rf_series': rf_series,
         'cpi_series': cpi_series,
-        'sp500_df': sp500_df
+        'real_wealth_series': real_wealth_series,
+        'sp500_df': sp500_df,
+        'periods_per_year': ppy,
+        'engine_kwargs': merged_engine_kwargs,
     }
     wire_callbacks(widgets_dict, state)
     display(widgets_dict['root'])

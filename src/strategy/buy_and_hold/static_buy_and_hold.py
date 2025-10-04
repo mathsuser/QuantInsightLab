@@ -34,7 +34,7 @@ from .metadata_utils import build_universal_metadata
 from .bnh_result import BnHVecResult
 from .helpers import (
     validate_and_align_single_asset_input,
-    validate_and_align_multi_asset_inputs_v1,
+    validate_and_align_multi_asset_inputs_v2,
     _compute_yields,
     compute_real_wealth_path,
     detect_return_strategy,
@@ -192,7 +192,8 @@ def _run_multi_asset_accumulated_strategy(
     weights_aligned,     # start weights (sum=1) indexed like columns
     initial_wealth,
     strategy_label,
-    yield_basis="sleeve"
+    yield_basis="sleeve", 
+    unit="per share"    # "per share" or "per portfolio"
 ):
     """
     Multi-asset buy-and-hold with accumulated cashflows:
@@ -201,9 +202,11 @@ def _run_multi_asset_accumulated_strategy(
     - Asset wealth = principal_sleeve + cumulative_cashflow.
     - Portfolio wealth = sum of asset wealth sleeves.
     - Contributions use effective returns from asset wealth sleeves.
+    - unit: indicates whether cashflows_df contains per-share/unit cashflows ("per share") or
+        per-portfolio cashflows ("per portfolio").
+
     Returns a dict with wealth, weights, returns, contributions, yields, and decomposition.
-    Note: `cashflows_df` must contain per-period cashflows in portfolio currency (ΔCF_t),
-    i.e. amounts already scaled to currency per asset (not per-share/unit amounts).
+
     """
     import numpy as np
     import pandas as pd
@@ -219,8 +222,43 @@ def _run_multi_asset_accumulated_strategy(
     principal_df = pd.DataFrame(sleeves_principal)
 
     # --- 2) Cumulative cashflow ledger per asset (A_{i,t}) ---
-    # cashflows_df is ΔCF_{i,t}; accumulate by asset
-    A_df = cashflows_df.cumsum()
+    
+    if unit == "per portfolio":
+        # cashflows_df is already in portfolio currency; use directly
+        A_df = cashflows_df.cumsum()
+    elif unit == "per share":
+
+        # Safer rescaling: convert per-unit (per-share) cashflows into portfolio currency
+        # by inferring implied units from the principal sleeve initial level.
+        #  - For each asset, compute alloc_currency = weight * initial_wealth
+        #  - implied_units = alloc_currency / principal_df[col].iloc[0] when available
+        #  - scaled cashflow = per_share_cashflow * implied_units
+        cf = cashflows_df.copy()
+        scaled_parts = {}
+        for col in returns_df.columns:
+            alloc_currency = float(weights_aligned[col]) * float(initial_wealth)
+            init_principal = None
+            try:
+                init_principal = principal_df[col].iloc[0]
+            except Exception:
+                init_principal = None
+
+            implied_units = None
+            if init_principal is not None:
+                try:
+                    if init_principal != 0 and not pd.isna(init_principal):
+                        implied_units = alloc_currency / float(init_principal)
+                except Exception:
+                    implied_units = None
+
+            if implied_units and not pd.isna(implied_units) and implied_units != 0:
+                scaled_parts[col] = (cf[col].fillna(0.0) * implied_units).rename(col)
+            else:
+                # fallback: assume caller provided cashflows already in portfolio currency
+                scaled_parts[col] = cf[col].fillna(0.0).rename(col)
+
+        cashflows_df = pd.DataFrame(scaled_parts)
+        A_df = cashflows_df.cumsum()
 
     # --- 3) Asset wealth sleeves and portfolio wealth ---
     sleeves_df = principal_df + A_df                     # W_{i,t} = principal_t + A_t
@@ -384,9 +422,10 @@ def run_static_backtest_v1(
     asset_type: str = None,
     cpi_series=None,
     cpi_resample_method: str = 'native',
-    allow_cpi_impute: bool = False,
+    allow_cpi_impute: bool = True,
     cashflows_df=None,
     cashflows_cumulative: bool = False,
+    unit: str = "per share",  # "per share" or "per portfolio"
     yield_basis: str = "sleeve",
     rf_allow_impute: bool = False,
     rf_impute_method: str = 'log_interp',
@@ -431,34 +470,34 @@ def run_static_backtest_v1(
     import warnings
     import pandas as pd
 
-
     # Normalize user-provided strings early
     chosen_strategy = strategy.strip().lower() if strategy else "total_return"
     chosen_asset_type = asset_type.strip().lower() if asset_type else None
     # Backwards-compatible alias for misspelled arg
     is_return_total = isreturn_toal
 
-    # === Branch cleanly on multi-asset vs single-asset ===
-    # Early: normalize pd.Series input to a single-column DataFrame for validation
-    _original_was_series = False
-    if isinstance(df, pd.Series):
-        if not isinstance(df.index, pd.DatetimeIndex):
-            raise ValueError("Series index must be a DatetimeIndex")
-        _original_was_series = True
-        # Here the name depends on the strategy if provided, else default to "Total Monthly Return"
-        col_name = df.name or "Total Monthly Return"
-        df = df.to_frame(name=col_name)
-        # Here we must calculate the return index if missing otherwise the code collapses. 
+    _original_was_series = isinstance(df, pd.Series)
+    _is_single_col_df = isinstance(df, pd.DataFrame) and len(df.columns) == 1
 
-    # Determine multi-asset routing: weights provided -> multi-asset, but
-    # treat scalar or single-element weights with an original Series as single-asset.
-    is_multi_asset = weights is not None
-    try:
-        weights_len = len(weights)
-    except Exception:
-        weights_len = None
-    if _original_was_series and (weights_len is None or weights_len == 1):
-        is_multi_asset = False
+
+    # Normalize Series to DataFrame for validation convenience
+    if _original_was_series:
+        df = df.to_frame(name=df.name or "Asset")
+    
+    # Routing
+    if weights is None:
+        if _original_was_series or _is_single_col_df:
+            # create implicit single-asset weights so the multi-asset branch can run
+            is_multi_asset = True
+            weights = pd.Series([1.0], index=df.columns)
+        else:
+            is_multi_asset = False
+            # Single-asset branch will validate columns & infer strategy/asset_type
+    else:
+        # Accept scalar / 1-element weights too: coerce into a Series aligned to df.columns
+        is_multi_asset = True
+        # (later alignment function should validate/coerce weights)
+
 
     # ======================================================================
     #                           MULTI-ASSET BRANCH
@@ -469,9 +508,18 @@ def run_static_backtest_v1(
         # or imputation being disabled, fall back to running the helper without
         # the rf_series so we still produce a result and use the scalar
         # `riskfree_rate` for summaries.
+
+        # Also if attempt to align CPI fails due to disjoint indexes and or 
+        # imputation being disabled, fallback to running the helper without
+        # the cpi_series so we still produce a result without real returns.
+        # The aligned cpi_series will be None in this case and recorded in metadata.
+        # Try full alignment first; if it fails, attempt progressive fallbacks in this order:
+        # 1) retry without rf_series (use scalar riskfree_rate for summaries)
+        # 2) retry without cpi_series (disable real_returns)
+        # 3) retry without both rf_series and cpi_series (disable real_returns)
         try:
             returns_df, weights_aligned, cashflows_df_aligned, cpi_series_aligned, rf_series_aligned, diagnostics = (
-                validate_and_align_multi_asset_inputs_v1(
+                validate_and_align_multi_asset_inputs_v2(
                     returns_df=df,
                     weights=weights,
                     cashflows_df=cashflows_df,
@@ -486,29 +534,77 @@ def run_static_backtest_v1(
                     return_diagnostics=True,
                 )
             )
-            #print(cpi_series_aligned)
         except ValueError as e:
-            # Inspect common rf alignment failure and retry without rf_series
             msg = str(e)
-            if 'rf_series' in msg or 'imputation' in msg or 'Failed to align rf_series' in msg:
-                import warnings as _warnings
+            import warnings as _warnings
+            # First fallback: if RF alignment or imputation caused the error, drop rf_series and retry
+            tried_rf_drop = False
+            tried_cpi_drop = False
+            if 'rf_series' in msg or 'Failed to align rf_series' in msg or 'imputation' in msg and 'rf' in msg:
+                tried_rf_drop = True
                 _warnings.warn(f"RF series alignment failed ({e}); proceeding without rf_series and using scalar riskfree_rate={riskfree_rate} for summaries.")
+                try:
+                    returns_df, weights_aligned, cashflows_df_aligned, cpi_series_aligned, rf_series_aligned, diagnostics = (
+                        validate_and_align_multi_asset_inputs_v2(
+                            returns_df=df,
+                            weights=weights,
+                            cashflows_df=cashflows_df,
+                            cpi_series=cpi_series,
+                            cpi_resample_method=cpi_resample_method,
+                            allow_cpi_impute=allow_cpi_impute,
+                            start_date=start_date,
+                            end_date=end_date,
+                            rf_series=None,
+                            return_diagnostics=True,
+                        )
+                    )
+                except ValueError as e2:
+                    # If RF drop didn't help, fall through to CPI handling below
+                    msg = str(e2)
+
+            # Second fallback: if CPI alignment caused the error (or RF-drop attempt failed), drop CPI and disable real_returns
+            if ('cpi_series' in msg or 'CPI' in msg or 'Failed to align cpi_series' in msg or 'CPI' in str(e)) and not (locals().get('cpi_series_aligned', None) is not None):
+                tried_cpi_drop = True
+                _warnings.warn(f"CPI series alignment failed ({e}); proceeding without cpi_series and disabling real returns.")
+                cpi_series_aligned = None
+                real_returns = False
+                try:
+                    returns_df, weights_aligned, cashflows_df_aligned, cpi_series_aligned, rf_series_aligned, diagnostics = (
+                        validate_and_align_multi_asset_inputs_v2(
+                            returns_df=df,
+                            weights=weights,
+                            cashflows_df=cashflows_df,
+                            cpi_series=None,
+                            start_date=start_date,
+                            end_date=end_date,
+                            rf_series=(None if tried_rf_drop else rf_series),
+                            rf_allow_impute=rf_allow_impute,
+                            rf_impute_method=rf_impute_method,
+                            return_diagnostics=True,
+                        )
+                    )
+                except ValueError as e3:
+                    msg = str(e3)
+
+            # Third fallback: if both attempted and still failing, try without both inputs as last resort
+            if ('rf_series' in msg or 'cpi_series' in msg or 'CPI' in msg or 'imputation' in msg) and not (locals().get('returns_df', None) is not None and locals().get('weights_aligned', None) is not None):
+                _warnings.warn(f"Both RF and CPI alignment failed (last error: {msg}); proceeding without rf_series and without cpi_series. Real returns disabled.")
+                cpi_series_aligned = None
+                real_returns = False
                 returns_df, weights_aligned, cashflows_df_aligned, cpi_series_aligned, rf_series_aligned, diagnostics = (
-                    validate_and_align_multi_asset_inputs_v1(
+                    validate_and_align_multi_asset_inputs_v2(
                         returns_df=df,
                         weights=weights,
                         cashflows_df=cashflows_df,
-                        cpi_series=cpi_series,
-                        cpi_resample_method=cpi_resample_method,
-                        allow_cpi_impute=allow_cpi_impute,
+                        cpi_series=None,
                         start_date=start_date,
                         end_date=end_date,
                         rf_series=None,
                         return_diagnostics=True,
                     )
                 )
-                
-            else:
+            # If none of the fallbacks produced a successful alignment, re-raise the last exception
+            if locals().get('returns_df', None) is None or locals().get('weights_aligned', None) is None:
                 raise
 
         # 2) Strategy defaults & warnings
@@ -604,13 +700,14 @@ def run_static_backtest_v1(
                     initial_wealth=initial_wealth,
                     strategy_label="accumulated",
                     yield_basis=yield_basis,
+                    unit=unit
                 )
             # Expose the cashflows_cumulative flag to metadata for provenance
             result.get("Metadata", {}).update({"Cashflows Cumulative Input": bool(cashflows_cumulative)})
 
         # Merge/overwrite with unified metadata (keep engine-provided fields)
         result["Metadata"] = {**result.get("Metadata", {}), **metadata}
-
+       
         # 5) Real wealth via centralized helper
         if real_returns:
             # Use DataFrame's CPI column if present, else cpi_series_aligned
@@ -627,80 +724,60 @@ def run_static_backtest_v1(
                 else:
                     cpi_used = cpi_series_aligned.reindex(result["Wealth Path"].index)
 
-            # If after attempts CPI has NaNs, raise a clear error (conservative policy)
-            if cpi_used is not None and cpi_used.isnull().any():
-                # detect anchor date in wealth path (should be more than len of rets)
-                anchor_date = result["Wealth Path"].index[0]
-    
-                
-                
-                # Try to minimally populate the anchor CPI value only.
-                # 1) If the original external cpi_series provided by caller has a value at the anchor, use it.
-                # 2) Otherwise try forward-fill from earlier values (ffill).
-                # 3) Otherwise try back-fill (bfill) as a last resort.
-                try:
-                    
-                    # prefer original caller-provided series if available
-                    if cpi_series is not None and anchor_date in cpi_series.index and not pd.isna(cpi_series.loc[anchor_date]):
-                        
-                        cpi_used.loc[anchor_date] = cpi_series.loc[anchor_date]
-                    else:
-                        # attempt forward-fill on the aligned series
-                        
-                        ffilled = cpi_used.ffill()
-                        if anchor_date in ffilled.index and not pd.isna(ffilled.loc[anchor_date]):
-                            cpi_used.loc[anchor_date] = ffilled.loc[anchor_date]
-                        else:
-                            
-                            # last resort: back-fill
-                            bfilled = cpi_used.bfill()
-                            if anchor_date in bfilled.index and not pd.isna(bfilled.loc[anchor_date]):
-                                cpi_used.loc[anchor_date] = bfilled.loc[anchor_date]
-                except Exception:
-                    # If anything goes wrong with targeted fill, fall-through to the error raise below
-                    pass
-               
-                # If after targeted anchor fill CPI still has NaNs anywhere, raise conservative error
-                if cpi_used.isnull().any():
-                    raise ValueError(
-                        "CPI series could not be aligned to the nominal wealth index without imputation. "
-                        "Set `cpi_resample_method` and allow imputation, or provide a CPI series indexed like the returns." 
-                    )
-            
-            
-            
-            real_wealth_tuple = compute_real_wealth_path(
-                nominal_wealth=result["Wealth Path"],
-                cpi_series=cpi_used,
-                real_base=real_base,
-                strategy=chosen_strategy,
-                asset_type="multi_asset",
-            )
-            real_wealth, base_date, cpi_source = real_wealth_tuple if isinstance(real_wealth_tuple, tuple) else (real_wealth_tuple, None, None)
-            # Annotate with base label for clarity in plots
-            if isinstance(real_base, str) and real_base == "start":
-                base_date = real_wealth.index[0]
-            elif isinstance(real_base, str) and real_base == "end":
-                base_date = real_wealth.index[-1]
-            else:
-                try:
-                    base_date = pd.to_datetime(real_base)
-                except Exception:
-                    base_date = real_wealth.index[0]
-            
-            real_wealth.name = f"Real Wealth ($ {base_date.strftime('%Y-%m')} base)"
-            
-            result["Real Wealth Path"] = real_wealth
-            
+                    # Anchor-aware tolerance: if reindexing created a single leading NaN due to
+                    # the engine-introduced anchor (first index is anchor_date), fill that
+                    # lone NaN conservatively with the first valid CPI value so real wealth
+                    # can be computed. Keep other NaNs fatal.
+                    if isinstance(cpi_used, pd.Series) and cpi_used.isnull().any():
+                        # Identify NaN positions
+                        nan_idx = cpi_used[cpi_used.isnull()].index
+                        if len(nan_idx) == 1 and nan_idx[0] == result["Wealth Path"].index[0]:
+                            # single leading NaN at anchor -> fill with first valid CPI
+                            first_valid = cpi_used[cpi_used.notnull()].iloc[0]
+                            cpi_used.iloc[0] = first_valid
 
-            cpi_source = "DataFrame Column" if (isinstance(returns_df, pd.DataFrame) and "CPI" in returns_df.columns) else "External Series"
-            result["Metadata"].setdefault("Real Returns", {}).update(
-                {
-                    "Base Period": real_base,
-                    "Base Date": base_date.strftime("%Y-%m"),
-                    "CPI Source": cpi_source,
-                }
-            )
+            # Guard CPI: if missing or contains NaNs, return NaN real wealth and warn instead of raising.
+            if cpi_used is None or (isinstance(cpi_used, pd.Series) and cpi_used.isnull().any()):
+                import warnings as _warnings
+                _warnings.warn("CPI series could not be aligned to the nominal wealth index or contains NaNs. Real Wealth Path will be set to NaN. Set `cpi_resample_method` and allow imputation to avoid this.")
+                # Provide an explicit NaN real wealth series (same index as nominal wealth) to avoid breaking callers.
+                nan_real = pd.Series(np.nan, index=result["Wealth Path"].index, name="Real Wealth (NaN CPI)")
+                result["Real Wealth Path"] = nan_real
+                result["Metadata"].setdefault("Real Returns", {}).update({
+                    "Real Wealth Computed": False,
+                    "Reason": "CPI missing or contains NaNs after alignment",
+                    "CPI Source": None,
+                })
+            else:
+                real_wealth_tuple = compute_real_wealth_path(
+                    nominal_wealth=result["Wealth Path"],
+                    cpi_series=cpi_used,
+                    real_base=real_base,
+                    strategy=chosen_strategy,
+                    asset_type="multi_asset",
+                )
+                real_wealth, base_date, cpi_source = real_wealth_tuple if isinstance(real_wealth_tuple, tuple) else (real_wealth_tuple, None, None)
+                # Annotate with base label for clarity in plots
+                if isinstance(real_base, str) and real_base == "start":
+                    base_date = real_wealth.index[0]
+                elif isinstance(real_base, str) and real_base == "end":
+                    base_date = real_wealth.index[-1]
+                else:
+                    try:
+                        base_date = pd.to_datetime(real_base)
+                    except Exception:
+                        base_date = real_wealth.index[0]
+                real_wealth.name = f"Real Wealth ($ {base_date.strftime('%Y-%m')} base)"
+                result["Real Wealth Path"] = real_wealth
+                cpi_source = "DataFrame Column" if (isinstance(returns_df, pd.DataFrame) and "CPI" in returns_df.columns) else "External Series"
+                result["Metadata"].setdefault("Real Returns", {}).update(
+                    {
+                        "Base Period": real_base,
+                        "Base Date": base_date.strftime("%Y-%m"),
+                        "CPI Source": cpi_source,
+                        "Real Wealth Computed": True,
+                    }
+                )
 
         # 6) Optional: drop heavy weight history if not requested
         if not track_weights:
@@ -732,6 +809,7 @@ def run_static_backtest_v1(
             
             port_label = asset_label or "Portfolio"
             # Use the RF series aligned by the input helper when available
+
             result["Summary"] = summary_stats(
                 nominal_ret.to_frame(name=port_label),
                 riskfree_rate=riskfree_rate,
@@ -749,6 +827,16 @@ def run_static_backtest_v1(
                     periods_per_year=periods_per_year,
                     var_alpha=var_alpha
                 )
+                # Change the key "Final Nominal Wealth" to "Final Real Wealth" for clarity + Remove "Final Real Wealth" if present
+                # in the real summary to avoid confusion.
+                try:
+                    if "Final Real Wealth" in result["Summary (Real)"].columns:
+                        result["Summary (Real)"].drop(columns=["Final Real Wealth"], inplace=True)
+                    result["Summary (Real)"].rename(columns={"Final Nominal Wealth": "Final Real Wealth"}, inplace=True)
+                    
+                except Exception:
+                    # Defensive: if rename fails for any reason, continue without modification
+                    pass
                 
         # Optionally return a BnHVecResult dataclass for downstream consumers.
         if return_result_dataclass:

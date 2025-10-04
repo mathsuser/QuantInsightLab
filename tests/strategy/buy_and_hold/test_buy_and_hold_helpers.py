@@ -29,7 +29,7 @@ from src.strategy.buy_and_hold.helpers import (
     validate_and_align_single_asset_input,
     validate_and_align_multi_asset_inputs, _infer_frequency_v1
 )
-from src.strategy.buy_and_hold.helpers import validate_and_align_multi_asset_inputs_v1
+from src.strategy.buy_and_hold.helpers import validate_and_align_multi_asset_inputs_v2 as validate_and_align_multi_asset_inputs_v1
 from src.strategy.buy_and_hold.bnh_result import BnHVecResult
 from src.strategy.buy_and_hold.static_buy_and_hold import run_static_backtest_v1
 
@@ -571,7 +571,8 @@ def test_validate_and_align_multi_asset_inputs_v1_weekly_cashflows_sum():
     _, _, cf_aligned, cpi_out, rf_out = validate_and_align_multi_asset_inputs_v1(returns_df, weights, cashflows_df=cashflows_df)
 
     expected = pd.DataFrame({'A': [12.0, 11.0]}, index=returns_idx)
-    pd.testing.assert_frame_equal(cf_aligned, expected)
+    # do not check columns name since it may differ
+    pd.testing.assert_frame_equal(cf_aligned, expected, check_names=False)
 
 
 def test_validate_and_align_multi_asset_inputs_v1_quarterly_coarse_to_monthly_assignment():

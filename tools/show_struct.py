@@ -3,7 +3,7 @@ import sys
 
 
 
-def print_project_tree(start_path, max_depth=3, export_path=None):
+def print_project_tree(start_path, max_depth=2, export_path=None):
     lines = []
     for root, dirs, files in os.walk(start_path):
         depth = root[len(start_path):].count(os.sep)
