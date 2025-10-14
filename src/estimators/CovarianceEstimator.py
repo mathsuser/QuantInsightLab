@@ -51,7 +51,7 @@ class CovarianceEstimator:
         else:
             raise ValueError("model must be 'CAPM', '3F', or '5F'")
 
-        # 2. Align inputs
+        # 2. Align inputs : not consistent with APT 
         factors = factor_returns[factor_cols]
         X = sm.add_constant(factors)  # add intercept
         Y = pd.DataFrame(self.returns, index=factors.index).dropna()

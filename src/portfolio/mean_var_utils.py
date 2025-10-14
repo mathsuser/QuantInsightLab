@@ -361,8 +361,8 @@ def calibrate_params(
         if annualize:
             rets = rets * periods_per_year
     else:
-        # Use geometric mean (CAGR)
-        rets = stats.calculate_cagr(df_rets, periods_per_year=periods_per_year)
+        # Use geometric mean (CAGR) - apply to each asset column
+        rets = df_rets.apply(lambda col: stats.calculate_cagr(col, periods_per_year=periods_per_year))
         if not annualize:
             # Convert annualized CAGR to period (e.g., monthly) CAGR
             rets = (1 + rets) ** (1 / periods_per_year) - 1

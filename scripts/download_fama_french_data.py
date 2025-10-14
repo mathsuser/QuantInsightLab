@@ -51,7 +51,7 @@ def fetch_and_parse_french(url, freq):
 
     # Parse dates
     if freq == "monthly":
-        df['Date'] = pd.to_datetime(df.iloc[:, 0], format="%Y%m") + pd.offsets.MonthBegin(0)
+        df['Date'] = pd.to_datetime(df.iloc[:, 0], format="%Y%m") + pd.offsets.MonthEnd(0)
     else:
         df['Date'] = pd.to_datetime(df.iloc[:, 0], format="%Y%m%d")
 

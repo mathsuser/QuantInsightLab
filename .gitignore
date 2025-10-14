@@ -15,6 +15,8 @@ data/mvp_v1/
 src/qil/
 scripts/qil/
 ops/qil/
+tests/qil/
+apps/
 
 
 .DS_Store
