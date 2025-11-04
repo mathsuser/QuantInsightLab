@@ -2,6 +2,76 @@ import numpy as np
 from sklearn.decomposition import PCA
 import statsmodels.api as sm
 import pandas as pd
+from joblib import Parallel, delayed
+
+from src.estimators.returns_estimators.Regression_models import RegressionModel, ModelType, ModelParams, RegressionConfig
+from src.estimators.returns_estimators.config_factory import RegressionConfigFactory
+
+def get_model_name(model_type):
+    mapping = {
+        'OLS': ModelType.OLS,
+        'Ridge_CV': ModelType.RIDGE,
+        'LASSO_CV': ModelType.LASSO,
+        'ElasticNet_CV': ModelType.ELASTIC_NET
+    }
+    return mapping.get(model_type, model_type)
+
+
+def run_asset_regression(
+    asset: str,
+    asset_returns: pd.Series,
+    factor_returns: pd.DataFrame,
+    factor_names: list,
+    model_type: ModelType = ModelType.OLS,
+    regression_config: RegressionConfig = None,
+    model_params: ModelParams = None,
+    cv_params: dict = None,
+    use_cv: bool = False
+) -> dict:
+    """
+    Fit a regression model for a single asset and return loadings, residual std, and SSE.
+
+    Parameters:
+    - asset: Asset name (str)
+    - asset_returns: pd.Series of asset returns (aligned with factor_returns)
+    - factor_returns: pd.DataFrame of factor returns (aligned with asset_returns)
+    - factor_names: List of factor column names to use
+    - model_type: ModelType enum (OLS, LASSO, RIDGE, ELASTIC_NET)
+    - regression_config: RegressionConfig instance
+    - model_params: ModelParams instance (for non-OLS)
+    - cv_params: dict or CVParams instance (for non-OLS)
+
+    Returns:
+    - results: dict with keys 'loadings', 'residual_std', 'sse'
+    """
+    X = factor_returns[factor_names]
+    y = asset_returns
+
+    if model_type == ModelType.OLS:
+        model = RegressionModel(model_type=model_type, config=regression_config)
+        model.fit_with_stats(X, y)
+    else:
+        model = RegressionModel(model_type=model_type, model_params=model_params, config=regression_config)
+        if use_cv:
+            model.cross_validate_parameters(X, y, cv_params=cv_params)
+        else:
+            model.fit_with_stats(X, y)    
+
+    loadings_df = model.get_factor_loadings(
+        factor_names=factor_names,
+        asset_name=asset,
+        as_dataframe=True
+    )
+    residuals = model.get_residuals()
+    residual_std = residuals.std()
+    sse = (residuals ** 2).sum()
+
+    results = {
+        "loadings": loadings_df,
+        "residual_std": residual_std,
+        "sse": sse
+    }
+    return results
 
 class CovarianceEstimator:
     """
@@ -30,6 +100,57 @@ class CovarianceEstimator:
         demeaned = self.returns - mean_returns
         Sigma_sample = np.dot(demeaned.T, demeaned) / (self.T - 1)
         return Sigma_sample
+
+
+    
+    def fit_factor_model_via_reg(self, factor_returns, model_type=None, config_preset="default", custom_overrides=None):
+        """
+        Fit a linear factor model using regression to estimate betas.
+    
+        Parameters:
+        - factor_returns: (T, K) pandas DataFrame of factor returns (e.g. MKT-RF, SMB, etc.)
+        """
+        if model_type not in ['OLS', 'Ridge_CV', 'LASSO_CV', 'ElasticNet_CV']:
+            print(f"Warning: model_type {model_type} not recognized. Defaulting to OLS.")
+            model_type = 'OLS'
+    
+        config_set = RegressionConfigFactory.create_config_set(
+            preset=config_preset,
+            custom_overrides=custom_overrides
+        )
+        regression_config = config_set['regression_config']
+        model_params = config_set['model_params']
+        cv_params = config_set['cv_params']
+        model_type_enum = get_model_name(model_type)
+    
+        factor_names = list(factor_returns.columns)
+        asset_returns_df = pd.DataFrame(self.returns, index=factor_returns.index).dropna()
+        factor_returns_aligned = factor_returns.loc[asset_returns_df.index]
+    
+        asset_names = asset_returns_df.columns.tolist()
+
+        # Parallelize asset regression
+        results = Parallel(n_jobs=-1)(
+            delayed(run_asset_regression)(
+                asset=asset,
+                asset_returns=asset_returns_df[asset],
+                factor_returns=factor_returns_aligned,
+                factor_names=factor_names,
+                model_type=model_type_enum,
+                regression_config=regression_config,
+                model_params=model_params,
+                cv_params=cv_params
+            )
+            for asset in asset_names
+        )
+
+        loadings_list = [r['loadings'].iloc[0].values for r in results]
+        specific_vars = [r['residual_std'] ** 2 for r in results]
+
+        self.factor_loadings = np.array(loadings_list)
+        self.specific_var = np.array(specific_vars)
+        self.factor_cov = np.cov(factor_returns_aligned[factor_names].T)
+    
 
     def fit_factor_model(self, factor_returns, model='5F'):
         """
@@ -131,7 +252,6 @@ class CovarianceEstimator:
         }
 
 
-
     def constant_correlation_covariance(self):
             """
             Elton-Gruber constant correlation covariance estimator.
@@ -179,3 +299,15 @@ class CovarianceEstimator:
         Sigma_sample = self.sample_covariance()
         Sigma_shrunk = shrink_intensity * shrink_target + (1 - shrink_intensity) * Sigma_sample
         return Sigma_shrunk
+    
+    def factor_covariance(self, factor_returns, model_type=None, config_preset="default", custom_overrides=None, **kwargs):
+        """
+        Fit the factor model via regression and return the estimated covariance matrix in one step.
+        """
+        self.fit_factor_model_via_reg(
+            factor_returns,
+            model_type=model_type,
+            config_preset=config_preset,
+            custom_overrides=custom_overrides
+        )
+        return self.factor_model_covariance()

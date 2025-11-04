@@ -45,11 +45,11 @@ class RegressionConfigFactory:
                     elastic_net={'lambda_hat': 0.001, 'l1_ratio': 0.7, 'random_state': 42}
                 ),
                 "cv_params": CVParams(
-                    lasso={'max_lambda_hat': 10, 'n_lambda_hat': 300, 'random_state': 42, 'n_folds': 10, 'scoring': 'neg_mean_squared_error'},
-                    ridge={'max_lambda': 100, 'n_lambda': 200, 'random_state': 42, 'n_folds': 10, 'scoring': 'neg_mean_squared_error'}
+                    lasso={'max_lambda_hat': 10, 'n_lambda_hat': 300, 'random_state': 42, 'n_folds': 10, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1},
+                    ridge={'max_lambda': 100, 'n_lambda': 200, 'random_state': 42, 'n_folds': 10, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1}
                 )
             },
-            
+
             "light_regularization": {
                 "regression_config": RegressionConfig(
                     market_regime=MarketRegime.ALL,
@@ -62,26 +62,26 @@ class RegressionConfigFactory:
                     elastic_net={'lambda_hat': 0.00001, 'l1_ratio': 0.3, 'random_state': 42}
                 ),
                 "cv_params": CVParams(
-                    lasso={'max_lambda_hat': 0.1, 'n_lambda_hat': 100, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error'},
-                    ridge={'max_lambda': 1, 'n_lambda': 50, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error'}
+                    lasso={'max_lambda_hat': 0.1, 'n_lambda_hat': 100, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1},
+                    ridge={'max_lambda': 1, 'n_lambda': 50, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1}
                 )
             },
-            
+
             "research": {
                 "regression_config": RegressionConfig(
                     market_regime=MarketRegime.ALL,
                     print_loadings=True,
                     save_model=True,
-                    fit_intercept=False
+                    fit_intercept=True
                 ),
                 "model_params": ModelParams(),  # Use defaults
                 "cv_params": CVParams(
-                    lasso={'max_lambda_hat': 1, 'n_lambda_hat': 500, 'random_state': 42, 'n_folds': 15, 'scoring': 'neg_mean_squared_error'},
-                    ridge={'max_lambda': 1, 'n_lambda': 200, 'random_state': 42, 'n_folds': 15, 'scoring': 'neg_mean_squared_error'},
-                    elastic_net={'max_lambda_hat': 1, 'max_l1_ratio': 0.99, 'n_lambda_hat': 200, 'n_l1_ratio': 30, 'random_state': 42, 'n_folds': 15, 'scoring': 'neg_mean_squared_error'}
+                    lasso={'max_lambda_hat': .0001, 'n_lambda_hat': 50, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1},
+                    ridge={'max_lambda': 0.1, 'n_lambda': 50, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1},
+                    elastic_net={'max_lambda_hat': 1, 'max_l1_ratio': 0.99, 'n_lambda_hat': 50, 'n_l1_ratio': 10, 'random_state': 42, 'n_folds': 15, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1}
                 )
             },
-            
+
             "production": {
                 "regression_config": RegressionConfig(
                     market_regime=MarketRegime.ALL,
@@ -92,9 +92,9 @@ class RegressionConfigFactory:
                 "model_params": ModelParams(),
                 "cv_params": CVParams(
                     # Faster CV for production
-                    lasso={'max_lambda_hat': 1, 'n_lambda_hat': 50, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error'},
-                    ridge={'max_lambda': 1, 'n_lambda': 25, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error'},
-                    elastic_net={'max_lambda_hat': 1, 'max_l1_ratio': 0.99, 'n_lambda_hat': 50, 'n_l1_ratio': 10, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error'}
+                    lasso={'max_lambda_hat': 1, 'n_lambda_hat': 50, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1},
+                    ridge={'max_lambda': 1, 'n_lambda': 25, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1},
+                    elastic_net={'max_lambda_hat': 1, 'max_l1_ratio': 0.99, 'n_lambda_hat': 50, 'n_l1_ratio': 10, 'random_state': 42, 'n_folds': 5, 'scoring': 'neg_mean_squared_error', 'n_jobs': -1}
                 )
             }
         }

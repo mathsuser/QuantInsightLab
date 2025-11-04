@@ -8,6 +8,7 @@ class AgnosticOptimizer:
     - Global Minimum Variance (Equal Expected Returns)
     - Diversification Ratio (Equal Sharpe Ratios)
     - Beta-to-Risk Ratio (Equal Treynor Ratios)
+    - Equal Risk Contribution (Risk Parity)
 
     Current version: 
     - All optimizations are performed under long-only constraints 
@@ -16,24 +17,69 @@ class AgnosticOptimizer:
     - Include short-selling constraints
     """
 
-    def __init__(self, cov_matrix, volatilities=None, betas=None):
+    def __init__(self, cov_matrix, volatilities=None, betas=None, factors_df=None, market_factor_name=None, returns_df=None, min_weight=0.0, max_weight=1.0):
         """
         Parameters:
         - cov_matrix: (N,N) covariance matrix
         - volatilities: (N,) vector of volatilities (optional)
         - betas: (N,) vector of CAPM betas (optional)
+        - factors_df: (T,N_factors) DataFrame of factor returns (optional, for beta estimation)
+        - market_factor_name: str, name of market factor column in factors_df (required if estimating betas)
+        - returns_df: (T,N) DataFrame of asset returns (optional, for beta estimation)
         """
         self.Sigma = cov_matrix
         self.N = cov_matrix.shape[0]
-
+        self.min_weight = min_weight
+        self.max_weight = max_weight
         # compute volatilities if not provided
         if volatilities is None:
             self.volatilities = np.sqrt(np.diag(self.Sigma))
         else:
             self.volatilities = volatilities
 
-        self.betas = betas
+        # Store beta-related data for lazy evaluation
+        self._betas = betas
+        self._factors_df = factors_df
+        self._market_factor_name = market_factor_name
+        self._returns_df = returns_df
 
+    @property
+    def betas(self):
+        if self._betas is not None:
+            return self._betas
+        # Compute betas if possible
+        if self._factors_df is not None and self._market_factor_name is not None and self._returns_df is not None:
+            market_factor = self._factors_df[self._market_factor_name].values.reshape(-1, 1)
+            betas = np.empty(self.N)
+            for i, asset in enumerate(self._returns_df.columns):
+                y = self._returns_df[asset].values
+                X = market_factor
+                cov_yx = np.cov(y, X.T, ddof=1)[0, 1]
+                var_x = np.var(X, ddof=1)
+                betas[i] = cov_yx / var_x
+            self._betas = betas
+            return self._betas
+        raise ValueError("Betas are required for this method. Provide betas or enough data to estimate them.")
+
+    
+    def _solve(self, objective, bounds, constraints, w0, method='SLSQP', options=None):
+        """
+        Internal helper to solve the portfolio optimization problem.
+        Parameters:
+        - objective: objective function to minimize
+        - bounds: bounds for weights
+        - constraints: constraints for weights
+        - w0: initial guess for weights
+        - method: optimization method (default 'SLSQP')
+        - options: dict, solver options (default None)
+        Returns:
+        - result.x: optimal weights
+        """
+        if options is None:
+            options = {'disp': False}
+        result = minimize(objective, w0, bounds=bounds, constraints=constraints, method=method, options=options)
+        return result.x
+    
     def _sum_to_one_constraint(self):
         return {'type': 'eq', 'fun': lambda w: np.sum(w) - 1}
 
@@ -44,12 +90,15 @@ class AgnosticOptimizer:
         def objective(w):
             return w @ self.Sigma @ w
 
-        bounds = [(0, 1) for _ in range(self.N)]  # long-only
+        bounds = [(self.min_weight, self.max_weight) for _ in range(self.N)]
+        
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
-
-        result = minimize(objective, w0, bounds=bounds, constraints=constraints)
-        return result.x
+        w = self._solve(objective, bounds, constraints, w0)
+        tol = 1e-4
+        w[np.abs(w) < tol] = 0.0
+        w /= w.sum()
+        return w
 
     def maximize_diversification_ratio(self):
         """
@@ -60,28 +109,56 @@ class AgnosticOptimizer:
             denominator = np.sqrt(w @ self.Sigma @ w)
             return - numerator / denominator
 
-        bounds = [(0, 1) for _ in range(self.N)]  # long-only
+        bounds = [(self.min_weight, self.max_weight) for _ in range(self.N)]  # long-only
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
 
-        result = minimize(objective, w0, bounds=bounds, constraints=constraints)
-        return result.x
+        return self._solve(objective, bounds, constraints, w0)
 
     def maximize_beta_risk_ratio(self):
         """
         Beta-to-Risk Ratio optimizer (equal Treynor prior / CAPM prior).
         """
-        if self.betas is None:
-            raise ValueError("Betas must be provided for beta-risk ratio optimization.")
+        betas = self.betas  # will compute or raise if not available
 
         def objective(w):
-            numerator = np.dot(w, self.betas)
+            numerator = np.dot(w, betas)
             denominator = np.sqrt(w @ self.Sigma @ w)
             return - numerator / denominator
 
-        bounds = [(0, 1) for _ in range(self.N)]  # long-only
+        bounds = [(self.min_weight, self.max_weight) for _ in range(self.N)]  # long-only
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
 
-        result = minimize(objective, w0, bounds=bounds, constraints=constraints)
-        return result.x
+        return self._solve(objective, bounds, constraints, w0)
+    
+    def _risk_contribution(self, w):
+        """
+        Compute the risk contributions of each asset in the portfolio.
+        Parameters:
+        - w: (N,) portfolio weights
+        Returns:
+        - (N,) array of risk contributions
+        """
+        port_var = w @ self.Sigma @ w
+        marginal_contrib = self.Sigma @ w
+        risk_contrib = w * marginal_contrib / port_var
+        return risk_contrib
+
+    def equal_risk_contributions(self):
+        """
+        Equal Risk Contribution (ERC) portfolio (risk parity), long-only.
+        Returns:
+        - (N,) array of portfolio weights
+        """
+        n = self.N
+        target_rc = np.ones(n) / n
+        w0 = np.ones(n) / n
+        bounds = [(0, 1) for _ in range(n)]
+        constraints = [self._sum_to_one_constraint()]
+
+        def msd_risk(w):
+            rc = self._risk_contribution(w)
+            return np.sum((rc - target_rc) ** 2)
+
+        return self._solve(msd_risk, bounds, constraints, w0)

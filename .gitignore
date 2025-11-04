@@ -17,6 +17,7 @@ scripts/qil/
 ops/qil/
 tests/qil/
 apps/
+configs/
 
 
 .DS_Store
