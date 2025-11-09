@@ -1,0 +1,35 @@
+{
+  "universe": "index_etfs",
+  "start_date": "2000-01-01",
+  "end_date": "2025-10-31",
+  "rebalancing_frequency": "monthly",
+  "n_assets": 9,
+  "n_periods": 224,
+  "date_range": {
+    "start": "2007-01-31",
+    "end": "2025-08-31"
+  },
+  "assets": [
+    "AGG",
+    "GSG",
+    "EEM",
+    "IYR",
+    "SPY",
+    "EFA",
+    "IWM",
+    "IEF",
+    "TIP"
+  ],
+  "factors": [
+    "Mkt-RF",
+    "SMB",
+    "HML",
+    "RMW",
+    "CMA",
+    "RF",
+    "Momentum"
+  ],
+  "created_date": "20251108",
+  "data_format": "decimal_returns",
+  "missing_data_handling": "fillna_zero_for_new_listings"
+}

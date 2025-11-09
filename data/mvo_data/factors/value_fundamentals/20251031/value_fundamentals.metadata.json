@@ -1,0 +1,18 @@
+{
+  "asof": "2025-10-31",
+  "source": "stockanalysis website",
+  "row_count": 5519,
+  "columns": [
+    "Symbol",
+    "Company Name",
+    "Div. Yield",
+    "Country",
+    "PE Ratio",
+    "Sector",
+    "PB Ratio",
+    "Market Cap",
+    "PS Ratio"
+  ],
+  "processed_at": "2025-11-05T11:33:43.639092Z",
+  "raw_source": "/Users/fatima.ezzahra.jabiri/Desktop/QuantInsightLab/data/mvp_v1/providers/aux/raw/20251031/value_fundamentals.csv"
+}

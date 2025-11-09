@@ -1,0 +1,10 @@
+{
+  "source": "fama-french",
+  "derived_from": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_5_Factors_2x3_CSV.zip",
+  "freq": "monthly",
+  "note": "Risk-free rate extracted from Fama-French RF column and converted to decimal",
+  "rows": 368,
+  "start_date": "1995-01-31",
+  "end_date": "2025-08-31",
+  "generated_at": "2025-11-05T11:12:29.263002Z"
+}

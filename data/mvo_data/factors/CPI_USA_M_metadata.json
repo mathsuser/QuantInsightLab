@@ -1,0 +1,10 @@
+{
+  "source": "fred",
+  "series_id": "CPIAUCSL",
+  "freq": "observations",
+  "note": "FRED series raw observations (levels)",
+  "rows": 369,
+  "start_date": "1995-01-01",
+  "end_date": "2025-09-01",
+  "generated_at": "2025-11-05T11:12:31.831745Z"
+}

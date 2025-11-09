@@ -1,0 +1,11 @@
+  - id: SP1500
+    label: "S&P Composite 1500 (static as of 2025-09-30)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: list_file
+    constituents_file: "SP1500.json"
+    instrument_scope: Equity
+    id_type: ticker
+    benchmark:
+      ticker: SPTM
+      provider: ssga

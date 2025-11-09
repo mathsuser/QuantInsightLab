@@ -1,0 +1,9 @@
+{
+  "source": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Momentum_Factor_CSV.zip",
+  "freq": "monthly",
+  "note": "Fama-French momentum factor (converted to decimals)",
+  "rows": 368,
+  "start_date": "1995-01-31",
+  "end_date": "2025-08-31",
+  "generated_at": "2025-11-05T11:12:30.713941Z"
+}

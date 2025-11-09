@@ -1,0 +1,201 @@
+schema_version: 1
+dataset_id: mvp_v1
+dataset_version: 2025-10-31        # bump on any re-freeze with same asof
+timezone: America/New_York
+date_range:
+  start: 1995-01-01
+  end: 2025-10-31
+calendar_id: US_NYSE_v1
+
+providers:
+  ssga:
+    name: "SPDR SSGA"
+    type: "etf_provider"
+    raw_dir: "data/mvp_v1/providers/ssga/raw"
+    processed_dir: "data/mvp_v1/providers/ssga/processed"
+  ishares:
+    name: "iShares BlackRock"
+    type: "etf_provider"
+    raw_dir: "data/mvp_v1/providers/ishares/raw"
+    processed_dir: "data/mvp_v1/providers/ishares/processed"
+    # optional: known product ids to avoid scraping each run
+    product_ids:
+      IVV: 239726
+      OEF: 239459
+      IVE: 239696
+      URTH: 251321
+
+output_paths:
+  processed_dir: "data/mvp_v1/processed" # all processed data: prices, returns, fundamentals
+  universes_dir: "data/mvp_v1/universes"
+  universe_tickers_dir: "data/mvp_v1/outputs/universe_tickers"
+  union_tickers_file: "data/mvp_v1/outputs/ALL_UNIVERSES_TICKERS_<ASOF>.json"
+
+id_policy:
+  preferred_id: ticker              # what goes into the JSONs
+  dedup_key_order: [isin, ticker]   # try ISIN first, fallback ticker
+  exchange_priority_file: "data/mvp_v1/taxonomy/exchange_priority.yaml" # Later addition
+  id_mapping_file: "data/mvp_v1/taxonomy/id_mapping.csv" #later addition
+
+filters:
+  by_instrument_scope:
+    Equity:
+      asset_class_allow: ["Equity"]
+      security_type_exclude_keywords: ["Cash","FX","Forward","Swap","Future","Option","Warrant","Right","TBA","Collateral"]
+    Fixed Income:
+      asset_class_allow: ["Fixed Income", "Treasury", "Government Related"]
+      security_type_exclude_keywords: ["Cash","FX","Forward","Swap","Future","Option","Warrant","Right","TBA","Collateral"]
+    ETF:
+      asset_class_allow: ["*"]  # No filtering for fund-of-funds
+      note: "Fund-of-funds may contain mixed asset classes"
+    CrossAsset:
+      asset_class_allow: ["Equity", "Fixed Income", "Treasury", "Government Related"]
+      security_type_exclude_keywords: ["Cash","FX","Forward","Swap","Future","Option","Warrant","Right","TBA","Collateral"]
+    Crypto:
+      asset_class_allow: ["Cryptocurrency", "Digital Asset"]
+      note: "Cryptocurrency and digital assets"
+  
+  # Legacy filter for backward compatibility
+  equity_only:
+    asset_class_allow: ["Equity"]
+    security_type_exclude_keywords: ["Cash","FX","Forward","Swap","Future","Option","Warrant","Right","TBA","Collateral"]
+
+validation:
+  min_rows_per_fund: 5
+  required_columns: ["ticker","name","weight"]
+
+universes:
+  - id: SP500
+    label: "S&P 500 (static as of dataset_version)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: list_file
+    constituents_file: "SP500.json"
+    instrument_scope: Equity
+    id_type: ticker
+    benchmark:
+      ticker: SPY
+      provider: ssga
+      note: "Tradable proxy; not used for construction in this universe."
+
+  - id: SP100
+    label: "S&P 100 (mega-caps, static as of dataset_version)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: list_file
+    constituents_file: "SP100.json"
+    instrument_scope: Equity
+    id_type: ticker
+    benchmark:
+      ticker: OEF
+      provider: ishares
+      product_id: 239459
+
+  - id: Tech-All
+    label: "Tech-All (GICS IT as of dataset_version)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: list_file
+    selection_method: "GICS=Information Technology"
+    instrument_scope: Equity
+    id_type: ticker
+    benchmark:
+      ticker: XLK
+      provider: ssga
+
+  - id: Value-50
+    label: "Value-50 (lowest P/E within S&P 500 as of dataset_version)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: list_file + rule_query
+    selection_method: "PE RATIO:asc; Market Cap:desc; top:50"
+    constituents_file: "Value-50.json"
+    instrument_scope: Equity
+    id_type: ticker
+    aux_source: value_fundamentals
+    aux_join_on: ticker
+    benchmark:
+      ticker: IVE
+      provider: ishares
+      product_id: 239696
+
+  - id: Global-100
+    label: "Global-100 (static as of dataset_version)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: list_file + rule_query
+    selection_method: "weight:desc; top:100"
+    constituents_file: "Global-100.json"
+    instrument_scope: Equity
+    id_type: ticker
+    benchmark:
+      ticker: URTH
+      provider: ishares
+      product_id: 251321
+    notes: "US + developed international large caps"
+    aux_source: urth_holdings
+    aux_join_on: ticker
+
+  - id: CrossAsset-10
+    label: "Cross-Asset Top 10 (static as of dataset_version)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: manual_json_file
+    constituents_file: "CrossAsset-10.json"
+    instrument_scope: CrossAsset
+    id_type: ticker
+    benchmark:
+      ticker: AOR
+      provider: ishares
+    notes: "Not benchmark holding : SPY,EFA,EEM,TLT,LQD,HYG,VNQ,GLD,DBC,BIL"
+
+  - id: AI-Leaders-30
+    label: "AI-Leaders 30 (static as of 2025-09-30)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: manual_json_file
+    constituents_file: "AI-Leaders-30.json"
+    instrument_scope: Equity
+    id_type: ticker
+    benchmark:
+      ticker: QQQ
+      provider: other
+
+  - id: Crypto-10
+    label: "Crypto Top 10 (static as of dataset_version)"
+    membership_type: static_asof
+    asof_date: 2025-09-30
+    construction_method: manual_json_file
+    constituents_file: "Crypto-10.json"
+    instrument_scope: Crypto
+    id_type: symbol
+    benchmark:
+      ticker: BTC
+      provider: other
+
+union:
+  include_universes: ["SP500","SP100","Tech-All","Value-50","Global-100","AI-Leaders-30"]
+  include_benchmarks: true
+  id_type: ticker
+
+auxiliary_data:
+  - id: value_fundamentals
+    path_template: "data/mvp_v1/aux/value_fundamentals/<ASOF>/value_fundamentals.csv"
+    join_key: Symbol                 # match the CSV header
+    type: csv
+    columns: ["Symbol","Company Name","PE Ratio","PB Ratio","PS Ratio","Market Cap"]
+    description: "Fundamental snapshot (PE, market cap, sector) used for Value-50 selection. <ASOF> will be replaced by dataset_version or manifest asof."
+  - id: urth_holdings
+    type: provider_holdings            # special type handled by universe_builder
+    provider: ishares
+    etf: URTH
+    product_id: 251321                 # optional, speeds discovery
+    join_key: ticker
+    weight_column_candidates: ["Weight","weight","Weight (%)","%"]  # helper will normalize
+    description: "Use URTH holdings weights as the rule source for Global-100."  
+
+  # TO ADD: 
+  # Risk Free rates
+  # CPI
+  # Fama-French factors
+

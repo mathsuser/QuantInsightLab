@@ -1,0 +1,12 @@
+{
+  "universe": "SP100",
+  "frequency": "daily",
+  "dropped_tickers": [
+    "BRKB",
+    "MSFUT",
+    "SOLS",
+    "ESZ5"
+  ],
+  "reason": "No cache or price data found",
+  "timestamp": "/Users/fatima.ezzahra.jabiri/Desktop/QuantInsightLab"
+}
