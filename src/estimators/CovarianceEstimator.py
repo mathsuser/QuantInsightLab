@@ -1,3 +1,42 @@
+
+"""
+CovarianceEstimator: Multi-Method Portfolio Covariance Estimation Framework
+
+This module provides a comprehensive framework for estimating asset return covariance matrices using multiple 
+methodologies commonly employed in quantitative portfolio management and risk modeling.
+
+Key Features:
+- **Sample Covariance**: Classical unbiased estimator for historical covariance estimation
+- **Factor Model Covariance**: Linear factor models (CAPM, Fama-French 3F/5F) with configurable regression methods
+- **PCA Covariance**: Statistical factor model using principal component analysis with variance decomposition
+- **Constant Correlation**: Elton-Gruber estimator assuming uniform pairwise correlations
+- **Scaled Identity**: Simplified estimator with average variance and zero correlations
+- **Shrinkage Covariance**: Regularized estimator combining sample and target matrices
+
+Technical Implementation:
+- Supports OLS, Ridge, LASSO, and Elastic Net regression for factor model estimation
+- Parallel processing for multi-asset factor model fitting using joblib
+- Flexible configuration system with preset and custom parameter overrides
+- Robust numerical stability with variance thresholding and data alignment handling
+
+Classes:
+- **CovarianceEstimator**: Main class providing all covariance estimation methods
+- **Helper Functions**: run_asset_regression() for parallel factor model fitting
+
+Usage Example:
+```python
+estimator = CovarianceEstimator(returns_data)
+factor_cov = estimator.factor_covariance(factor_returns, model_type='Ridge_CV')
+pca_cov = estimator.pca_covariance(n_components=5)
+```
+
+Applications:
+- Portfolio optimization with multiple covariance estimation approaches
+- Risk model development and backtesting
+- Factor model analysis and performance attribution
+- Covariance matrix regularization and dimensionality reduction
+"""
+
 import numpy as np
 from sklearn.decomposition import PCA
 import statsmodels.api as sm
@@ -30,6 +69,11 @@ def run_asset_regression(
 ) -> dict:
     """
     Fit a regression model for a single asset and return loadings, residual std, and SSE.
+
+    Note:
+    This function regresses asset returns against factor returns as provided. If excess returns are required
+    (i.e., asset returns minus risk-free rate), you must preprocess the input data before calling this function.
+    No conversion to excess returns is performed internally.
 
     Parameters:
     - asset: Asset name (str)

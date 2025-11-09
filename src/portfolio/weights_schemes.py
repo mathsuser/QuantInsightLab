@@ -1,4 +1,28 @@
 
+
+"""
+Portfolio Weighting Schemes: Classical Non-Optimization Based Methods
+
+This module provides classical portfolio weighting schemes that do not require optimization solvers.
+These methods offer transparent, rule-based alternatives to mean-variance optimization for portfolio construction.
+
+Weighting Methods:
+- **Equal Weight (EW)**: Uniform allocation across assets with optional universe filtering
+- **Cap Weight**: Market capitalization-based weighting with microcap exclusion
+- **EW with Guardrails**: Hybrid equal-weight with cap-weight constraints and filtering
+- **Inverse Volatility**: Risk-based weighting proportional to 1/σᵢ
+- **Inverse Variance**: Risk-based weighting proportional to 1/σᵢ²
+- **Beta Parity**: Factor exposure weighting proportional to 1/βᵢ
+
+Key Features:
+- Long-only normalized weights with numerical stability
+- Microcap filtering and concentration limits
+- Unified dispatcher function for scheme selection
+- Robust handling of edge cases and missing data
+
+Usage: Use `get_weights()` dispatcher or call individual weighting functions directly.
+"""
+
 import numpy as np
 import pandas as pd
 

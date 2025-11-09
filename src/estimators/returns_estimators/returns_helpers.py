@@ -290,11 +290,6 @@ def plot_oos_performance_with_defaults(extended_results: pd.DataFrame,
     return fig
 
 
-import numpy as np
-import matplotlib.pyplot as plt
-from typing import Dict, List, Optional, Tuple
-import pandas as pd
-
 def add_value_labels(ax, bars, precision: int = 3, fontsize: int = 7):
     """
     Add value labels on top of bars in a bar chart.

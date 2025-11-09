@@ -1,4 +1,46 @@
 
+
+"""
+Factor Model Regression Framework for Covariance Estimation. 
+
+This module provides a comprehensive framework for estimating factor models in finance using various 
+regularized regression techniques. It implements the first step of the Fama-MacBeth procedure, time series regression.
+
+Key Features:
+- Multiple regression models: OLS, Ridge, Lasso, and Elastic Net
+- Cross-validation with time-series aware splitting for financial data
+- Market regime analysis (crash, expansion, all periods)
+- Factor loading estimation with statistical significance testing
+- Finance-friendly parameter naming (lambda_hat, lambda) with sklearn compatibility
+- Automatic hyperparameter tuning using TimeSeriesSplit cross-validation
+- Comprehensive model diagnostics (R², adjusted R², residuals, fit statistics)
+
+Classes:
+- RegressionModel: Main class for factor model estimation and analysis
+- ModelType: Enum for supported regression types (OLS, Ridge, Lasso, ElasticNet)
+- RegressionConfig: Configuration for model fitting and analysis options
+- ModelParams: Finance-friendly parameter specifications with default values
+- CVParams: Cross-validation parameters for hyperparameter optimization
+- MarketRegime: Enum for different market conditions analysis
+
+Usage:
+    # Basic factor model estimation
+    model = RegressionModel(model_type=ModelType.RIDGE, config=config)
+    model.fit_with_stats(factor_returns, asset_returns)
+    loadings = model.get_factor_loadings(factor_names)
+    
+    # Cross-validation for optimal parameters
+    cv_results = model.cross_validate_parameters(X, y, cv_params)
+    
+The module is designed for quantitative finance applications, particularly for:
+- Factor model estimation in portfolio construction
+- Risk factor exposure analysis
+- Academic research in asset pricing and factor models
+
+Author: Fatima Ezzahra Jabiri
+Date: 2025-11-04
+"""
+
 import numpy as np #for numerical array data
 import pandas as pd #for tabular data
 from scipy.optimize import minimize
@@ -20,9 +62,6 @@ from sklearn.metrics import r2_score, mean_squared_error
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, Any, Optional
-
-# Import shared utilities
-#from ..helpers import MarketRegime, get_regime_data
 
 
 class MarketRegime(Enum):

@@ -25,17 +25,18 @@ warnings.filterwarnings('ignore')
 
 # === Default Parameters ===
 DEFAULT_START_DATE = "2000-01-01"
-DEFAULT_END_DATE = "2025-09-15"
+DEFAULT_END_DATE = "2025-10-31"
 DEFAULT_REBAL_FREQ = "monthly"  # Options: daily, monthly (FF data only available for these frequencies)
-DEFAULT_UNIVERSE = "XLE"
+DEFAULT_UNIVERSE = "index_etfs"
 
 # === Paths ===
 BASE_DIR = Path(__file__).parent.parent.parent
-DATA_DIR = BASE_DIR / "data"
-RAW_DIR = DATA_DIR / "raw"
-PROCESSED_RETURNS_DIR = DATA_DIR / "processed" / "returns" / "us_equities"
-FF_DATA_DIR = RAW_DIR
-MVO_DATA_DIR = DATA_DIR / "mvo_data"
+MVO_DATA_DIR = BASE_DIR / "data" / "mvo_data"
+PROCESSED_RETURNS_DIR = MVO_DATA_DIR / "returns"
+FF_DATA_DIR = MVO_DATA_DIR / "factors"
+
+
+
 
 def setup_logging():
     """Basic logging setup"""
@@ -97,174 +98,134 @@ def load_returns_from_processed(universe_name, freq='monthly', return_type='tota
     # Map frequency to file naming convention
     freq_map = {'daily': 'D', 'weekly': 'W', 'monthly': 'M'}
     freq_code = freq_map.get(freq, freq.upper()[0])
-    
-    # Construct path to processed returns
-    universe_dir = PROCESSED_RETURNS_DIR / universe_name.upper()
-    
-    if not universe_dir.exists():
-        available_universes = [d.name for d in PROCESSED_RETURNS_DIR.iterdir() if d.is_dir()]
-        raise ValueError(f"Universe '{universe_name}' not found in processed returns. "
-                        f"Available: {available_universes}")
-    
-    # Find the latest date directory
-    date_dirs = [d for d in universe_dir.iterdir() if d.is_dir() and d.name.isdigit()]
-    if not date_dirs:
-        raise ValueError(f"No data directories found for universe '{universe_name}'")
-    
-    latest_date_dir = max(date_dirs, key=lambda x: x.name)
-    logger.info(f"Using data from: {latest_date_dir}")
-    
-    # Construct filename
-    filename = f"us_equities_{universe_name.upper()}_{freq_code}_{return_type}.pkl"
-    returns_file = latest_date_dir / filename
-    
+    # Construct filename as produced by fetch_mvo_returns.py
+    filename = f"{universe_name}_{freq}_total_returns.pkl" if return_type == "total_returns" else f"{universe_name}_{freq}_{return_type}.pkl"
+    returns_file = PROCESSED_RETURNS_DIR / filename
     if not returns_file.exists():
-        available_files = list(latest_date_dir.glob("*.pkl"))
-        raise FileNotFoundError(f"Returns file not found: {returns_file}\n"
-                               f"Available files: {[f.name for f in available_files]}")
-    
+        available_files = list(PROCESSED_RETURNS_DIR.glob("*.pkl"))
+        raise FileNotFoundError(f"Returns file not found: {returns_file}\nAvailable files: {[f.name for f in available_files]}")
     logger.info(f"Loading returns from: {returns_file}")
-    
-    # Load returns data with comprehensive compatibility handling
     try:
         returns_df = pd.read_pickle(returns_file)
     except Exception as e:
         logger.warning(f"Failed to load pickle file directly: {e}")
         logger.info("Attempting to load with compatibility mode...")
-        
-        # Try multiple fallback strategies
         try:
-            # Strategy 1: Try loading with pickle directly
             import pickle
             with open(returns_file, 'rb') as f:
                 returns_df = pickle.load(f)
         except Exception as e2:
             logger.warning(f"Failed to load with pickle.load: {e2}")
-            
             try:
-                # Strategy 2: Try with different pickle module
                 import pickle
                 with open(returns_file, 'rb') as f:
                     returns_df = pickle.load(f)
             except:
                 logger.warning("Alternative pickle loading failed")
-                
-                # Strategy 3: Manual data reconstruction
                 logger.error(f"All pickle loading strategies failed.")
                 logger.error(f"The pickle file was created with an incompatible NumPy version.")
                 logger.error(f"You may need to regenerate the processed returns data.")
-                raise Exception(f"Cannot load returns data: Pickle compatibility issue. "
-                              f"Original error: {e}")
-    
-    # Ensure datetime index
+                raise Exception(f"Cannot load returns data: Pickle compatibility issue. Original error: {e}")
     if not isinstance(returns_df.index, pd.DatetimeIndex):
         returns_df.index = pd.to_datetime(returns_df.index)
-    
-    logger.info(f"Loaded returns for {len(returns_df.columns)} assets, "
-                f"date range: {returns_df.index.min()} to {returns_df.index.max()}")
-    
+    logger.info(f"Loaded returns for {len(returns_df.columns)} assets, date range: {returns_df.index.min()} to {returns_df.index.max()}")
     return returns_df
 
 def load_fama_french_factors(freq='monthly'):
     """
     Load Fama-French factor data
-    
-    Parameters:
-    - freq: str, frequency ('daily', 'monthly')
-    
-    Returns:
-    - pd.DataFrame: FF factor data with datetime index
+    Returns: pd.DataFrame with datetime index
     """
     logger = setup_logging()
-    
-    ff_file = FF_DATA_DIR / f"fama_french_5f_{freq}.pkl"
-    
-    if not ff_file.exists():
-        raise FileNotFoundError(f"Fama-French {freq} data not found: {ff_file}")
-    
-    logger.info(f"Loading Fama-French {freq} factors...")
+    # Try both full and short freq codes
+    freq_map = {'monthly': 'M', 'daily': 'D'}
+    candidates = [freq, freq_map.get(freq, freq[0].upper())]
+    ff_file = None
+    for f in candidates:
+        candidate = FF_DATA_DIR / f"fama_french_5f_{f}.pkl"
+        if candidate.exists():
+            ff_file = candidate
+            break
+    if ff_file is None:
+        raise FileNotFoundError(f"Fama-French {freq} data not found in any of: {[str(FF_DATA_DIR / f'fama_french_5f_{f}.pkl') for f in candidates]}")
+    logger.info(f"Loading Fama-French {freq} factors from: {ff_file}")
     ff_data = pd.read_pickle(ff_file)
-    
-    # Ensure datetime index (should already be correct from your script)
     if not isinstance(ff_data.index, pd.DatetimeIndex):
         ff_data.index = pd.to_datetime(ff_data.index)
-    
     logger.info(f"Loaded FF factors, date range: {ff_data.index.min()} to {ff_data.index.max()}")
-    
     return ff_data
 
-def trim_and_align_data(returns_df, ff_data, start_date, end_date):
+def load_momentum_factor(freq='monthly'):
     """
-    Trim data to date range and align indices
-    
-    Parameters:
-    - returns_df: pd.DataFrame, asset returns
-    - ff_data: pd.DataFrame, FF factors
-    - start_date: str, start date
-    - end_date: str, end date
-    
-    Returns:
-    - tuple: (trimmed_returns, trimmed_ff_factors)
+    Load Fama-French momentum factor data
+    Returns: pd.DataFrame with datetime index
     """
     logger = setup_logging()
-    
-    # Convert date strings
+    freq_map = {'monthly': 'M', 'daily': 'D'}
+    candidates = [freq, freq_map.get(freq, freq[0].upper())]
+    mom_file = None
+    for f in candidates:
+        for ext in ['pkl', 'csv']:
+            candidate = MVO_DATA_DIR / "factors" / f"fama_french_momentum_{f}.{ext}"
+            if candidate.exists():
+                mom_file = candidate
+                break
+        if mom_file:
+            break
+    if mom_file is None:
+        raise FileNotFoundError(f"Momentum factor file not found in any of: {[str(MVO_DATA_DIR / 'factors' / f'fama_french_momentum_{f}_factor.{ext}') for f in candidates for ext in ['pkl','csv']]}")
+    logger.info(f"Loading momentum factor from: {mom_file}")
+    if mom_file.suffix == ".pkl":
+        mom_data = pd.read_pickle(mom_file)
+    else:
+        mom_data = pd.read_csv(mom_file, index_col=0, parse_dates=True)
+    if not isinstance(mom_data.index, pd.DatetimeIndex):
+        mom_data.index = pd.to_datetime(mom_data.index)
+    # If loaded as Series, convert to DataFrame
+    if isinstance(mom_data, pd.Series):
+        mom_data = mom_data.to_frame("Momentum")
+    elif mom_data.shape[1] == 1:
+        mom_data.columns = ["Momentum"]
+    logger.info(f"Loaded momentum factor, date range: {mom_data.index.min()} to {mom_data.index.max()}")
+    return mom_data
+
+def trim_and_align_data(returns_df, ff_data, mom_data, start_date, end_date):
+    """
+    Trim data to date range and align indices, then concatenate FF and momentum factors
+    Returns: (returns_aligned, factors_aligned)
+    """
+    logger = setup_logging()
     start_dt = pd.to_datetime(start_date)
     end_dt = pd.to_datetime(end_date)
-    
     logger.info(f"Trimming data to range: {start_date} to {end_date}")
-    
-    # Trim returns data
     returns_trimmed = returns_df.loc[start_dt:end_dt]
-    
-    # Trim FF data
     ff_trimmed = ff_data.loc[start_dt:end_dt]
-    
+    mom_trimmed = mom_data.loc[start_dt:end_dt]
     # Find common dates
-    common_dates = returns_trimmed.index.intersection(ff_trimmed.index)
-    
+    common_dates = returns_trimmed.index.intersection(ff_trimmed.index).intersection(mom_trimmed.index)
     if len(common_dates) == 0:
-        raise ValueError("No overlapping dates between returns and FF factors in specified range")
-    
-    # Align both datasets
+        raise ValueError("No overlapping dates between returns, FF factors, and momentum in specified range")
     returns_aligned = returns_trimmed.loc[common_dates]
     ff_aligned = ff_trimmed.loc[common_dates]
-    
-    logger.info(f"Aligned data: {len(common_dates)} periods, "
-                f"from {common_dates.min()} to {common_dates.max()}")
-    
-    return returns_aligned, ff_aligned
+    mom_aligned = mom_trimmed.loc[common_dates]
+    # Concatenate FF and momentum factors
+    factors_aligned = pd.concat([ff_aligned, mom_aligned], axis=1)
+    logger.info(f"Aligned data: {len(common_dates)} periods, from {common_dates.min()} to {common_dates.max()}")
+    return returns_aligned, factors_aligned
 
-def save_mvo_data(returns_df, ff_data, universe_name, start_date, end_date, freq, output_dir):
+def save_mvo_data(returns_df, factors_df, universe_name, start_date, end_date, freq, output_dir):
     """
-    Save processed data for MVO analysis
-    
-    Parameters:
-    - returns_df: pd.DataFrame, asset returns
-    - ff_data: pd.DataFrame, FF factors  
-    - universe_name: str, universe identifier
-    - start_date, end_date: str, date range
-    - freq: str, rebalancing frequency
-    - output_dir: Path, output directory
+    Save processed data for MVO analysis (returns and combined factors)
     """
     logger = setup_logging()
-    
-    # Create date-based directory (just date, no time)
     date_str = datetime.now().strftime("%Y%m%d")
     run_dir = output_dir / f"{universe_name}_{freq}_{date_str}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    
     logger.info(f"Saving MVO data to {run_dir}")
-    
-    # Save returns data
     returns_df.to_pickle(run_dir / "returns.pkl")
     returns_df.to_csv(run_dir / "returns.csv")
-    
-    # Save FF factors
-    ff_data.to_pickle(run_dir / "fama_french_factors.pkl")
-    ff_data.to_csv(run_dir / "fama_french_factors.csv")
-    
-    # Create metadata
+    factors_df.to_pickle(run_dir / "factors.pkl")
+    factors_df.to_csv(run_dir / "factors.csv")
     metadata = {
         "universe": universe_name,
         "start_date": start_date,
@@ -277,31 +238,35 @@ def save_mvo_data(returns_df, ff_data, universe_name, start_date, end_date, freq
             "end": returns_df.index.max().strftime("%Y-%m-%d")
         },
         "assets": list(returns_df.columns),
-        "ff_factors": list(ff_data.columns),
+        "factors": list(factors_df.columns),
         "created_date": date_str,
         "data_format": "decimal_returns",
         "missing_data_handling": "fillna_zero_for_new_listings"
+        #"final_ticker_list": list(returns_df.columns)  # Final tickers after alignment/exclusion
     }
-    
-    # Save metadata
     with open(run_dir / "metadata.json", 'w') as f:
         json.dump(metadata, f, indent=2, default=str)
-    
-    # Save summary statistics
+    import numpy as np
+    def clean_nans(d):
+        if isinstance(d, dict):
+            return {k: clean_nans(v) for k, v in d.items()}
+        elif isinstance(d, list):
+            return [clean_nans(v) for v in d]
+        elif isinstance(d, float) and (np.isnan(d) or np.isinf(d)):
+            return None
+        return d
+
     summary_stats = {
-        "returns_summary": returns_df.describe().to_dict(),
-        "ff_factors_summary": ff_data.describe().to_dict(),
-        "correlation_matrix": returns_df.corr().to_dict()
+        "returns_summary": clean_nans(returns_df.describe().to_dict()),
+        "factors_summary": clean_nans(factors_df.describe().to_dict()),
+        "correlation_matrix": clean_nans(returns_df.corr().to_dict())
     }
-    
     with open(run_dir / "summary_statistics.json", 'w') as f:
         json.dump(summary_stats, f, indent=2, default=str)
-    
     logger.info(f"Data saved successfully:")
     logger.info(f"  - Returns: {returns_df.shape}")
-    logger.info(f"  - FF Factors: {ff_data.shape}")
+    logger.info(f"  - Factors: {factors_df.shape}")
     logger.info(f"  - Output directory: {run_dir}")
-    
     return run_dir
 
 def main():
@@ -414,21 +379,19 @@ Available US Equity Sectors:
         returns_df = load_returns_from_processed(
             args.universe, freq=args.rebal_freq, return_type=args.return_type
         )
-        
         # Load FF factors
         ff_data = load_fama_french_factors(freq=args.rebal_freq)
-        
-        # Trim and align data
-        returns_aligned, ff_aligned = trim_and_align_data(
-            returns_df, ff_data, args.start_date, args.end_date
+        # Load momentum factor
+        mom_data = load_momentum_factor(freq=args.rebal_freq)
+        # Trim and align data, concatenate factors
+        returns_aligned, factors_aligned = trim_and_align_data(
+            returns_df, ff_data, mom_data, args.start_date, args.end_date
         )
-        
         # Save processed data
         run_dir = save_mvo_data(
-            returns_aligned, ff_aligned, args.universe,
+            returns_aligned, factors_aligned, args.universe,
             args.start_date, args.end_date, args.rebal_freq, output_dir
         )
-        
         logger.info("=== Data Freezing Complete ===")
         logger.info(f"Output saved to: {run_dir}")
         

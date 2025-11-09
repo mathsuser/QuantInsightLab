@@ -62,7 +62,7 @@ from src.performance.compute_returns_universal import compute_returns_universal
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_RAW = REPO_ROOT / 'data' / 'raw'
-FALLBACK_GLOB_PREFIX = DATA_RAW / 'fallback_cache_20250919'
+FALLBACK_GLOB_PREFIX = DATA_RAW / 'fallback_cache'
 
 LOG = logging.getLogger('fetch_asset_data')
 MAIN_ARGS: argparse.Namespace | None = None

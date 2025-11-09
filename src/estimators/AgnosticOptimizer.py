@@ -1,4 +1,48 @@
+
+"""
+Agnostic Portfolio Optimization Framework
+
+This module implements various portfolio optimization strategies using different agnostic priors about 
+expected returns. Each optimization approach embeds different assumptions about asset performance while 
+maintaining a mean-variance optimization framework.
+
+The AgnosticOptimizer class provides four main optimization strategies:
+
+1. **Global Minimum Variance (GMV)**: Assumes equal expected returns across all assets, minimizing 
+   portfolio variance without return forecasts.
+
+2. **Diversification Ratio Maximization**: Assumes equal Sharpe ratios across assets, maximizing 
+   the ratio of weighted average volatility to portfolio volatility.
+
+3. **Beta-Risk Ratio Maximization**: Assumes equal Treynor ratios (CAPM prior), maximizing the 
+   ratio of portfolio beta to portfolio risk for systematic risk exposure.
+
+4. **Equal Risk Contribution (ERC)**: Risk parity approach where each asset contributes equally 
+   to portfolio risk, regardless of capital allocation.
+
+Key Features:
+- Long-only constraints with customizable weight bounds
+- Automatic beta estimation from factor and return data when needed
+- Robust numerical optimization using scipy.optimize
+- Modular design allowing easy extension to new optimization strategies
+
+Usage:
+    optimizer = AgnosticOptimizer(cov_matrix, betas=asset_betas)
+    gmv_weights = optimizer.global_min_variance()
+    erc_weights = optimizer.equal_risk_contributions()
+    
+Applications:
+- Strategic asset allocation
+- Factor-based portfolio construction  
+- Risk budgeting and diversification
+- Benchmark-agnostic portfolio management
+
+Author: Fatima Ezzahra Jabiri
+Date: 2025-11-04
+"""
+
 import numpy as np
+import pandas as pd
 from scipy.optimize import minimize
 
 class AgnosticOptimizer:
@@ -83,9 +127,29 @@ class AgnosticOptimizer:
     def _sum_to_one_constraint(self):
         return {'type': 'eq', 'fun': lambda w: np.sum(w) - 1}
 
+    def _clean_weights(self, w, tol=1e-6, decimals=4):
+        """
+        Clean up tiny numerical artifacts and round weights.
+        
+        Parameters:
+        - w: (N,) array of weights
+        - tol: tolerance for zeroing out small weights
+        - decimals: number of decimals to round to
+        
+        Returns:
+        - (N,) array of cleaned weights
+        """
+        w = np.array(w)
+        w[np.abs(w) < tol] = 0.0
+        w = w / w.sum()  # Renormalize
+        return np.round(w, decimals)
+
     def global_min_variance(self):
         """
         Global Minimum Variance portfolio (equal expected returns prior), long-only.
+        
+        Returns:
+        - pd.Series: Portfolio weights with asset tickers as index
         """
         def objective(w):
             return w @ self.Sigma @ w
@@ -95,14 +159,19 @@ class AgnosticOptimizer:
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
         w = self._solve(objective, bounds, constraints, w0)
-        tol = 1e-4
-        w[np.abs(w) < tol] = 0.0
-        w /= w.sum()
+        w = self._clean_weights(w)
+        
+        # Return as Series with ticker index if returns_df is available
+        if self._returns_df is not None:
+            return pd.Series(w, index=self._returns_df.columns, name='weights')
         return w
 
     def maximize_diversification_ratio(self):
         """
         Diversification Ratio optimizer (equal Sharpe prior).
+        
+        Returns:
+        - pd.Series: Portfolio weights with asset tickers as index
         """
         def objective(w):
             numerator = np.sum(w * self.volatilities)
@@ -113,11 +182,20 @@ class AgnosticOptimizer:
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
 
-        return self._solve(objective, bounds, constraints, w0)
+        w = self._solve(objective, bounds, constraints, w0)
+        w = self._clean_weights(w)
+        
+        # Return as Series with ticker index if returns_df is available
+        if self._returns_df is not None:
+            return pd.Series(w, index=self._returns_df.columns, name='weights')
+        return w
 
     def maximize_beta_risk_ratio(self):
         """
         Beta-to-Risk Ratio optimizer (equal Treynor prior / CAPM prior).
+        
+        Returns:
+        - pd.Series: Portfolio weights with asset tickers as index
         """
         betas = self.betas  # will compute or raise if not available
 
@@ -130,7 +208,13 @@ class AgnosticOptimizer:
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
 
-        return self._solve(objective, bounds, constraints, w0)
+        w = self._solve(objective, bounds, constraints, w0)
+        w = self._clean_weights(w)
+        
+        # Return as Series with ticker index if returns_df is available
+        if self._returns_df is not None:
+            return pd.Series(w, index=self._returns_df.columns, name='weights')
+        return w
     
     def _risk_contribution(self, w):
         """
@@ -148,8 +232,9 @@ class AgnosticOptimizer:
     def equal_risk_contributions(self):
         """
         Equal Risk Contribution (ERC) portfolio (risk parity), long-only.
+        
         Returns:
-        - (N,) array of portfolio weights
+        - pd.Series: Portfolio weights with asset tickers as index
         """
         n = self.N
         target_rc = np.ones(n) / n
@@ -161,4 +246,10 @@ class AgnosticOptimizer:
             rc = self._risk_contribution(w)
             return np.sum((rc - target_rc) ** 2)
 
-        return self._solve(msd_risk, bounds, constraints, w0)
+        w = self._solve(msd_risk, bounds, constraints, w0)
+        w = self._clean_weights(w)
+        
+        # Return as Series with ticker index if returns_df is available
+        if self._returns_df is not None:
+            return pd.Series(w, index=self._returns_df.columns, name='weights')
+        return w

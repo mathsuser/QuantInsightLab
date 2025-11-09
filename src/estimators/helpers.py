@@ -13,9 +13,12 @@ import seaborn as sns
 from typing import Tuple, Union, Optional, Dict, Any
 from enum import Enum
 
+
 # Import ModelType from the regression models module
 try:
-    from .returns_estimators.Regression_models import ModelType, ModelParams, RegressionModel
+    from src.estimators.returns_estimators.Regression_models import RegressionModel, ModelType, ModelParams, RegressionConfig
+    from src.estimators.returns_estimators.config_factory import RegressionConfigFactory
+
 except ImportError:
     # Fallback if import fails - define ModelType locally
     class ModelType(Enum):
@@ -214,6 +217,66 @@ def validate_data(factor_df: pd.DataFrame,
             raise ValueError(f"factor_df missing required columns: {missing_cols}")
     
     return True
+
+
+def run_asset_regression(
+    asset: str,
+    asset_returns: pd.Series,
+    factor_returns: pd.DataFrame,
+    factor_names: list,
+    model_type: ModelType = ModelType.OLS,
+    regression_config: RegressionConfig = None,
+    model_params: ModelParams = None,
+    cv_params: dict = None,
+    use_cv: bool = False
+) -> dict:
+    """
+    Fit a regression model for a single asset and return loadings, residual std, and SSE.
+
+    Parameters:
+    - asset: Asset name (str)
+    - asset_returns: pd.Series of asset returns (aligned with factor_returns)
+    - factor_returns: pd.DataFrame of factor returns (aligned with asset_returns)
+    - factor_names: List of factor column names to use
+    - model_type: ModelType enum (OLS, LASSO, RIDGE, ELASTIC_NET)
+    - regression_config: RegressionConfig instance
+    - model_params: ModelParams instance (for non-OLS)
+    - cv_params: dict or CVParams instance (for non-OLS)
+
+    Returns:
+    - results: dict with keys 'loadings', 'residual_std', 'sse'
+    """
+    X = factor_returns[factor_names]
+    y = asset_returns
+
+    if model_type == ModelType.OLS:
+        model = RegressionModel(model_type=model_type, config=regression_config)
+        model.fit_with_stats(X, y)
+    else:
+        model = RegressionModel(model_type=model_type, model_params=model_params, config=regression_config)
+        if use_cv:
+            model.cross_validate_parameters(X, y, cv_params=cv_params)
+        else:
+            model.fit_with_stats(X, y)    
+
+    loadings_df = model.get_factor_loadings(
+        factor_names=factor_names,
+        asset_name=asset,
+        as_dataframe=True
+    )
+    residuals = model.get_residuals()
+    residual_std = residuals.std()
+    sse = (residuals ** 2).sum()
+    fit_stats = model.get_fit_statistics() if hasattr(model, 'get_fit_statistics') else {}
+    r2 = fit_stats.get('r2', None)
+
+    results = {
+        "loadings": loadings_df,
+        "residual_std": residual_std,
+        "sse": sse,
+        "r2": r2
+    }
+    return results
 
 
 # Plotting utilities for cross-validation analysis

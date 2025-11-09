@@ -6,16 +6,18 @@ Core portfolio math utilities.
 Provides foundational functions for computing:
 - Portfolio expected return
 - Portfolio volatility (using a covariance matrix)
+- Risk contributions and decomposition
 - Effective number of constituents (ENC)
 - Effective number of correlated bets (ENBC)
 - Wealth path calculation from return series
 
-These are used across optimization routines (e.g., MSR, GMV),
+These are used across optimization routines (e.g., MSR, GMV, ERC),
 backtesting engines, and scenario simulations.
 
 Functions:
 - portfolio_return(): Dot product of weights and expected returns.
 - portfolio_vol(): Volatility given weights and covariance matrix.
+- risk_contribution(): Marginal risk contributions of each asset.
 - compute_enc(): Calculates Effective Number of Constituents.
 - compute_enbc(): Calculates Effective Number of Correlated Bets.
 - calculate_wealth_path(): Computes wealth trajectory from returns.
@@ -51,6 +53,42 @@ def portfolio_vol(weights, covmat):
     weights are a numpy array or N x 1 maxtrix and covmat is an N x N matrix
     """
     return (weights.T @ covmat @ weights)**0.5
+
+
+def risk_contribution(weights, covmat):
+    """
+    Compute the risk contributions of each asset in the portfolio.
+    
+    Risk contribution measures how much each asset contributes to total portfolio variance.
+    The sum of risk contributions equals 1.0 (100% of portfolio variance).
+    
+    Parameters
+    ----------
+    weights : array-like, shape (N,)
+        Portfolio weights (should sum to 1.0)
+    covmat : array-like, shape (N, N)
+        Covariance matrix of asset returns
+    
+    Returns
+    -------
+    np.ndarray, shape (N,)
+        Risk contribution of each asset (sums to 1.0)
+        
+    Notes
+    -----
+    Risk contribution for asset i is: w_i * (Σw)_i / σ_p^2
+    where (Σw)_i is the marginal contribution to variance and σ_p^2 is portfolio variance.
+    
+    Used for:
+    - Equal Risk Contribution (ERC) portfolio construction
+    - Risk attribution and decomposition analysis
+    - Understanding concentration of portfolio risk
+    """
+    w = np.asarray(weights)
+    port_var = w @ covmat @ w
+    marginal_contrib = covmat @ w
+    risk_contrib = w * marginal_contrib / port_var
+    return risk_contrib
 
 
 def compute_enc(weights: pd.Series) -> float:
