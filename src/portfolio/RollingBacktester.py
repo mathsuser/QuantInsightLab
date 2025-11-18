@@ -78,7 +78,10 @@ class RollingBacktester:
 				 custom_overrides: Optional[dict] = None,
 				 weight_scheme: Optional[callable] = None,
 				 weight_scheme_kwargs: Optional[dict] = None,
-				 covariance_dict: Optional[dict] = None):
+				 covariance_dict: Optional[dict] = None,
+				 shrinkage_intensity: float = 0.2,
+				 shrink_target: str = 'Constant_Correlation',
+				 n_components: int = 5):
 		self.MVO_er = MVO_er
 		self.factors_monthly = factors_monthly
 		self.factor_names = factor_names
@@ -93,6 +96,9 @@ class RollingBacktester:
 		self.weight_scheme = weight_scheme
 		self.weight_scheme_kwargs = weight_scheme_kwargs or {}
 		self.covariance_dict = covariance_dict or {}
+		self.shrinkage_intensity = shrinkage_intensity
+		self.shrink_target = shrink_target
+		self.n_components = n_components
 
 		# Stores: single estimator only
 		self.weights_store = {}       # {estimator: {rebalance_date: pd.Series(weights)}}
@@ -119,7 +125,7 @@ class RollingBacktester:
 		import logging
 		allowed_estimators = [
 			'Sample', 'OLS', 'Ridge', 'Ridge_CV', 'LASSO', 'LASSO_CV', 'ElasticNet', 'ElasticNet_CV',
-			'PCA', 'Scaled_Identity', 'Constant_Correlation', 'Shrinkage_Constant_Correlation'
+			'PCA', 'Scaled_Identity', 'Constant_Correlation', 'Shrinkage'
 		]
 		if self.estimator not in allowed_estimators:
 			raise ValueError(f"Estimator '{self.estimator}' not implemented. Allowed: {allowed_estimators}")
@@ -173,57 +179,37 @@ class RollingBacktester:
 				train_factors = pd.DataFrame(index=train_er.index)
 				test_factors = pd.DataFrame(index=test_er.index)
 
-			# --- Inline Covariance Estimation ---
+			# --- Covariance Estimation via estimation_covariance() ---
 			
 			if rebalance_date in self.covariance_dict:
 				cov_matrix = self.covariance_dict[rebalance_date]
 				betas = None  # Assume no betas provided in this case
 			
-			else: 
-				covest = CovarianceEstimator(train_er.values)
-				if self.estimator == 'Sample':
-					cov_matrix = covest.sample_covariance()
-					cov_matrix = pd.DataFrame(cov_matrix, index=train_er.columns, columns=train_er.columns)
-					betas = None
-				elif self.estimator in ['OLS', 'Ridge', 'Ridge_CV', 'LASSO', 'LASSO_CV', 'ElasticNet', 'ElasticNet_CV']:
-					# Map non-CV names to their _CV equivalents for model_type
-					model_type_map = {
-						'Ridge': 'Ridge_CV',
-						'LASSO': 'LASSO_CV',
-						'ElasticNet': 'ElasticNet_CV'
-					}
-					model_type = model_type_map.get(self.estimator, self.estimator)
-					covest.fit_factor_model_via_reg(
-						factor_returns=train_factors,
-						model_type=model_type,
-						custom_overrides=self.custom_overrides
-					)
-					cov_matrix = covest.factor_model_covariance()
-					cov_matrix = pd.DataFrame(cov_matrix, index=train_er.columns, columns=train_er.columns)
-					betas = pd.DataFrame(
-						covest.factor_loadings,
-						index=train_er.columns,
-						columns=train_factors.columns
-					)
-				elif self.estimator == 'PCA':
-					cov_matrix = covest.pca_covariance(n_components=5)
-					cov_matrix = pd.DataFrame(cov_matrix, index=train_er.columns, columns=train_er.columns)
-					betas = None
-				elif self.estimator == 'Scaled_Identity':
-					cov_matrix = covest.scaled_identity_covariance()
-					cov_matrix = pd.DataFrame(cov_matrix, index=train_er.columns, columns=train_er.columns)
-					betas = None
-				elif self.estimator == 'Constant_Correlation':
-					cov_matrix = covest.constant_correlation_covariance()
-					cov_matrix = pd.DataFrame(cov_matrix, index=train_er.columns, columns=train_er.columns)
-					betas = None
-				elif self.estimator == 'Shrinkage_Constant_Correlation':
-					const_corr_cov = covest.constant_correlation_covariance()
-					cov_matrix = covest.shrinkage_covariance(shrink_target=const_corr_cov, shrink_intensity=0.2)
-					cov_matrix = pd.DataFrame(cov_matrix, index=train_er.columns, columns=train_er.columns)
-					betas = None
-				else:
-					raise ValueError(f"Unknown estimator '{self.estimator}'.")
+			else:
+				from src.estimators.MVO_inputs_utils import estimation_covariance
+				
+				# Map estimator names for consistency with estimation_covariance API
+				estimator_map = {
+					'Ridge': 'Ridge_CV',
+					'LASSO': 'LASSO_CV',
+					'ElasticNet': 'ElasticNet_CV'
+				}
+				estimator_name = estimator_map.get(self.estimator, self.estimator)
+				
+				# Call unified estimation function
+				cov_matrices, betas_results = estimation_covariance(
+					train_df=train_er,
+					train_factor_df=train_factors,
+					estimators=[estimator_name],
+					get_coeffs=True,
+					custom_overrides=self.custom_overrides,
+					n_components=self.n_components,
+					shrinkage_intensity=self.shrinkage_intensity,
+					shrink_target=self.shrink_target
+				)
+				
+				cov_matrix = cov_matrices[estimator_name]
+				betas = betas_results.get(estimator_name) if betas_results else None
 
 			# Store covariance and betas if applicable
 
