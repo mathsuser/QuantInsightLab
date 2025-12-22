@@ -1,24 +1,24 @@
 # QuantInsightLab
 
-**QuantInsightLab** is a modular, research-grade investment analysis engine designed to help serious individual investors and learners evaluate asset performance, construct robust portfolios, and make better data-informed investment decisions.
+**QuantInsightLab** is a modular, research-grade investment analysis engine designed to help retail investors and learners evaluate asset performance, construct robust portfolios, and make better data-informed investment decisions.
 
 This project is not about predicting markets or building trading signals — it is about understanding **what is happening**, **what has worked**, and **how to think clearly** about portfolio choices.
 
 ---
 
-## 🎯 Purpose
+## Purpose
 
 QuantInsightLab exists to:
 
-- Backtest and compare investment strategies (buy-and-hold, SAA, etc.)
+- Backtest and compare simple investment strategies (buy-and-hold, SAA, etc.)
 - Analyze historical returns across asset classes (real and nominal)
-- Model and decompose portfolio performance
+- Model and decompose portfolio performance (PLA analysis)
 - Evaluate fixed income and equity instruments under real-world conditions
-- Provide structured, interpretable tools — not opaque models
+- Provide structured, interpretable tools to derive insights related to risk and returns of a strategy. 
 
 ---
 
-## 🧱 Modular Structure
+## Modular Structure
 
 This project is organized into thematic modules:
 
