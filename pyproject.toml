@@ -1,0 +1,37 @@
+[project]
+name = "quantinsightlab"
+version = "0.0.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "cvxpy",
+    "fredapi",
+    "ipython",
+    "ipywidgets",
+    "joblib",
+    "matplotlib",
+    "numpy",
+    "openpyxl",
+    "pandas>=2.2.3,<3",
+    "plotly",
+    "psutil",
+    "requests",
+    "scikit-learn",
+    "scipy",
+    "seaborn",
+    "statsmodels",
+    "tqdm",
+    "xlrd",
+    "yfinance",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+notebook = ["ipykernel", "nbclient", "nbformat"]
+
+[tool.uv]
+package = false
+default-groups = ["dev", "notebook"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

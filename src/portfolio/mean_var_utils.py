@@ -21,14 +21,11 @@ Author: Fatima-Ezzahra Jabiri
 Date: 2025-06-04
 """
 
-import os
-import sys
-sys.path.append("../../src")
 import pandas as pd
 import numpy as np
 from scipy.optimize import minimize
-import performance.statistics as stats
-import portfolio.core as core
+import src.performance.statistics as stats
+import src.portfolio.core as core
 
 
 

@@ -34,7 +34,7 @@ Date: 2025-06-04
 import numpy as np
 import pandas as pd
 import math
-from fixed_income.structs import BondInput
+from .structs import BondInput
 import matplotlib.pyplot as plt
 from scipy.optimize import newton
 from datetime import datetime

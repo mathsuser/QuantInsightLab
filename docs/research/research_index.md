@@ -1,0 +1,59 @@
+# QuantInsightLab research map
+
+*AI-assisted documentation · Phase 0*
+
+The same investment can be studied from different angles. We can start with an amount invested and follow its evolution through time. We can also start with several assets and ask how much to allocate to each one. In the second case, we have to decide how to estimate the inputs before interpreting the allocation.
+
+The Q numbers identify research questions. They do not imply that a study has been validated. The links below refer to the implementation in this repository. Each study will have its own scope, checks and limitations.
+
+## From prices to wealth
+
+**Q04 · How do we obtain comparable series of returns?** Start with the [fetcher walkthrough](../universal_fetcher_walkthrough.md), then follow [acquisition](../../scripts/fetch_returns.py), [standardization](../../src/shared/standardize_data.py) and [return calculation](../../src/performance/compute_returns_universal.py). Check dates, missing prices and dividend treatment before combining series. The [Colab experiment](../../tools/ticker_extraction_colab/colab_universal_fetcher_test.ipynb) installs packages, downloads data and can delete a cache.
+
+**Q01 · What would an initial investment be worth?** In the [technical example](../../notebooks/performance/WealthJourney_2025_technical.ipynb), follow the [asset returns](../../src/performance/returns.py) through the [backtest](../../src/performance/backtest.py) and [performance measures](../../src/performance/statistics.py). Change the starting date or holding period in the [interactive example](../../notebooks/performance/Wealth_Journey_2025_Interactive.ipynb). These examples also have their own [historical data preparation](../../scripts/prepare_core_assets.py).
+
+**Q02 · Where did the increase in wealth come from?** Revisit the Q01 examples alongside [return decomposition](../../src/performance/decompose_returns.py) and [dividend metrics](../../src/performance/dividend_metrics.py). Separate the price change, income and the effect of reinvesting that income. Then ask how inflation changes the interpretation of the final amount.
+
+**Q03 · What happens if we buy several assets and hold them?** Compare the [multi-asset example](../../notebooks/performance/Wealth_Journey_2025_multi_interactive.ipynb) with the [buy-and-hold implementation](../../src/strategy/buy_and_hold/buy_and_hold.py). Q01 and Q03 share return and performance conventions. Look at how the portfolio weights evolve as asset values change.
+
+## Fixed income
+
+**Q05 · How do cash flows and yields determine the value of a bond?** Read the [fixed-income notes](../../modules/fixed_income/README.md), [bond inputs](../../src/fixed_income/structs.py) and [calculations](../../src/fixed_income/math.py) alongside the [worked examples](../../notebooks/fixed_income/bond_math_tester.ipynb). Pricing and interest rate sensitivity can be studied independently of the portfolio workflows. The notebook still refers to earlier module names, including `bond_math` and `bond_structs`.
+
+## From inputs to portfolio weights
+
+**Q06 · What trade-off between expected return and risk is available?** Follow the [mean-variance notes](../../modules/portfolio/mean_var_core.md), [walkthrough](../../notebooks/portfolio/MVO_walkthrough.ipynb) and [optimization routines](../../src/portfolio/mean_var_utils.py). Begin with given expected returns and a covariance matrix.
+
+**Q07 · How can we allocate without specifying expected returns?** Compare the objectives in [Robust MVO, Part 1](../../notebooks/portfolio/MVO_Robust_Part_1.ipynb) with the [optimizer](../../src/estimators/AgnosticOptimizer.py). Minimum variance, maximum diversification and equal risk contributions still depend on estimates of risk.
+
+**Q08 · How sensitive are the results to the covariance estimator?** Continue with [Part 2](../../notebooks/portfolio/MVO_Robust_Part_2.ipynb), the [covariance experiment](../../notebooks/portfolio/covariance_estimator.ipynb) and [estimators](../../src/estimators/CovarianceEstimator.py). Distinguish comparing matrices from comparing the Q06 or Q07 portfolios built with them. The covariance notebook contains a directory deletion operation. Inspect its target before execution.
+
+**Q09 · How much of an asset’s return can factors explain?** Compare the [energy stocks example](../../notebooks/equities/fama_french_energy_stocks.ipynb) and [factor return example](../../notebooks/portfolio/returns_factor_estimator.ipynb) with the [regression models](../../src/estimators/returns_estimators/Regression_models.py). Check the alignment of asset and factor returns from Q04. The energy example refers to an earlier `estimators.equities.factor_estimators` module.
+
+**Q10 · Does a fitted model hold up on later observations?** Read the [S&P 100 example](../../notebooks/portfolio/SP100_Regression.ipynb) with the [data split](../../scripts/MVO/data_split.py) and [parameter selection](../../scripts/MVO/hyperparameter_tuning_regression.py). For Q09, distinguish the observations used to fit and select a model from those used to assess it.
+
+**Q11 · How would a portfolio have evolved if the weights were recalculated over time?** Trace a rebalance through the [rolling backtester](../../src/portfolio/RollingBacktester.py), [weighting schemes](../../src/portfolio/weights_schemes.py) and [tests](../../tests/portfolio/test_rolling_backtester.py). Depending on the scheme, this brings together returns from Q04, allocation rules from Q06–Q07 and estimates from Q08–Q10. There is no dedicated rolling backtester notebook in this inventory.
+
+## Related projects
+
+Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Offline test selection
+
+Phase 0 used a disposable copy of the working tree, a fresh Python 3.13.16 environment and a guard against network calls during testing. Run only in an isolated copy with networking disabled. The filter selects tests and provides no network isolation by itself.
+
+```bash
+uv run --locked --offline pytest -q --tb=short \
+  -k 'not (standardize_real_yahoo_data or standardize_xle or multi_ticker_monthly_returns_real_data or btc_weekly_returns_real_data or btc_legacy_vs_universal_returns or prepare_core_assets_can_load)'
+```
+
+Of 141 collected cases, 5 live-data cases and 11 cases loading stored pickles were excluded. Pytest reported **111 passed, 14 failed and 43 warnings**. Three cache checks returned booleans instead of asserting the result. Their reported passes do not establish cache correctness.
+
+| Study | Failures | Observation to investigate |
+|---|---:|---|
+| Q01 | 3 | Summary output differs from expected statistics labels, including `Volatility (%)`. |
+| Q04 | 4 | Missing `data/raw/asset_universe.json` and three mock call signatures. |
+| Q07 | 4 | Reported weights summed to 1.0001 against a target of 1. |
+| Q11 | 3 | Array-to-scalar conversions raised a TypeError. |
+
+All 253 code cells across 12 notebooks compiled after IPython input transformation. No cells were run. Nine research notebooks load pickles. The saved tables and figures remain historical examples. The environment check does not validate their numerical results.
