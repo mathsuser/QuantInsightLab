@@ -25,11 +25,34 @@ import pandas as pd
 import numpy as np
 import json
 import os
+from pathlib import Path
 from datetime import datetime, timedelta
 from typing import List, Dict, Union, Optional
 import warnings
 
-warnings.filterwarnings('ignore')
+def latest_fallback(root):
+    """Use the most recent dated Colab inventory, or the original local folder."""
+    folders = sorted(Path(root).glob("fallback_cache_????????"), reverse=True)
+    for folder in folders:
+        if folder.is_dir() and folder.name[-8:].isdigit():
+            try:
+                datetime.strptime(folder.name[-8:], "%Y%m%d")
+            except ValueError:
+                continue
+            return folder
+    return None
+
+
+def _date_bounds(start, end):
+    start = pd.Timestamp(start) if start is not None else None
+    end = pd.Timestamp(end) if end is not None else None
+    if any(pd.isna(v) or v.tzinfo is not None for v in (start, end) if v is not None):
+        raise ValueError("Use valid timezone-naive dates.")
+    if start is not None and end is not None and start >= end:
+        raise ValueError("start_date must precede the exclusive end_date.")
+    return start, end
+
+
 
 class UniversalYahooFetcher:
     """Universal Yahoo Finance data fetcher with asset universe integration."""
@@ -64,11 +87,12 @@ class UniversalYahooFetcher:
         save_fallback: bool = False,
         ticker_mapping_data: dict = None  # For enhanced metadata
     ) -> pd.DataFrame:
-        """
-        Fetch data and automatically cache all frequencies.
-
-        NEW: Always fetches daily data and generates all frequencies.
-        """
+        """Request daily prices first, with optional fallback to a manual cache."""
+        if save_fallback:
+            raise NotImplementedError("Use the manual Colab cache workflow; automatic saving is unsupported.")
+        if frequency not in ("daily", "weekly", "monthly"):
+            raise ValueError(f"Unsupported frequency: {frequency}")
+        _date_bounds(start_date, end_date)
 
         # Determine tickers to fetch
         if tickers is None and asset_class is not None:
@@ -84,11 +108,35 @@ class UniversalYahooFetcher:
         elif tickers is None:
             raise ValueError("Must provide either 'tickers', 'asset_class', or 'ticker_json_file'")
 
+        if not tickers or not all(isinstance(t, str) and t.strip() for t in tickers):
+            raise ValueError("Expected a nonempty universe of ticker symbols.")
         print(f"📡 Fetching data for tickers: {tickers}")
         print(f"📅 Period: {start_date} to {end_date or 'today'}")
         print(f"🎯 Requested frequency: {frequency}")
         print(f"📊 Data types: {data_types}")
-        print(f"🚀 NEW: Will cache daily, weekly, and monthly frequencies")
+
+        def with_coverage(frame, source):
+            fields = [col for col in ('Close', 'Adj_Close') if col.lower() in data_types]
+            if not fields:
+                fields = [col for col in ('Dividends', 'Volume') if col.lower() in data_types]
+            selected = frame['Data_Type'].str.lower().isin(data_types)
+            frame = frame.loc[selected]
+            prices = frame['Data_Type'].isin(fields) & frame['Value'].notna()
+            available = set(frame.loc[prices, 'Ticker'])
+            if not available or not available.issubset(tickers):
+                raise ValueError("No usable prices or unexpected ticker in response.")
+            result = frame[frame['Ticker'].isin(available)].copy()
+            result.attrs['coverage'] = {
+                'requested': list(tickers),
+                'available': sorted(available),
+                'omitted': sorted(set(tickers) - available),
+                'source': source,
+                'fallback_folder': os.path.basename(os.path.normpath(self.fallback_dir)) if source == 'cache' else None,
+                'start': start_date, 'end_exclusive': end_date,
+            }
+            if result.attrs['coverage']['omitted']:
+                warnings.warn(f"Missing tickers: {result.attrs['coverage']['omitted']}")
+            return result
 
         try:
             # ALWAYS fetch daily data first
@@ -113,9 +161,7 @@ class UniversalYahooFetcher:
             if daily_data.empty:
                 raise ValueError("No valid daily data processed from Yahoo Finance")
 
-            if save_fallback:
-                # Save all frequencies for each ticker (will need _save_multi_frequency_cache method)
-                pass  # TODO: Add multi-frequency cache method
+            daily_data = self._apply_date_filtering(daily_data, start_date, end_date)
 
             # Return requested frequency
             if frequency == "daily":
@@ -128,6 +174,7 @@ class UniversalYahooFetcher:
                 result_data = pd.DataFrame(columns=['Ticker', 'Data_Type', 'Value'])
                 result_data.index.name = 'Date'
 
+            result_data = with_coverage(result_data, 'yahoo')
             print(f"✅ Successfully fetched {len(result_data)} records for {frequency} frequency")
             return result_data
             
@@ -139,7 +186,7 @@ class UniversalYahooFetcher:
                 fallback_data = self._load_fallback_cache(tickers, frequency, start_date, end_date)
                 if fallback_data is not None:
                     print("✅ Loaded data from fallback cache")
-                    return fallback_data
+                    return with_coverage(fallback_data, "cache")
             
             raise ValueError(f"Failed to fetch data and no fallback available: {e}")
 
@@ -175,6 +222,9 @@ class UniversalYahooFetcher:
         with open(json_file, 'r') as f:
             data = json.load(f)
         
+        if isinstance(data, list):
+            return data
+
         # Format 1: Simple ticker list
         if "tickers" in data and isinstance(data["tickers"], list):
             print(f"   📋 Found simple ticker list format")
@@ -201,11 +251,6 @@ class UniversalYahooFetcher:
         elif all(isinstance(v, dict) and "ticker" in v for v in data.values()):
             print(f"   📋 Found nested ticker format")
             return [asset_info["ticker"] for asset_info in data.values()]
-        
-        # Format 5: Direct list (if the JSON is just an array)
-        elif isinstance(data, list):
-            print(f"   📋 Found direct list format")
-            return data
         
         else:
             raise ValueError(f"Unsupported JSON format in {json_file}. "
@@ -251,6 +296,10 @@ class UniversalYahooFetcher:
 
             # Apply frequency resampling (should always be daily here as per fetch_yahoo_universal logic)
             # The actual resampling to target frequency happens AFTER saving daily cache
+            # Keep gaps within a quoted series, but skip entirely unquoted symbols.
+            price_fields = ticker_data.columns.intersection(['Close', 'Adj Close'])
+            if len(price_fields) and not ticker_data[price_fields].notna().any().any():
+                continue
             processed_ticker = self._extract_data_types(ticker_data, ticker, data_types)
 
             if not processed_ticker.empty:
@@ -306,27 +355,27 @@ class UniversalYahooFetcher:
         frequencies = {"daily": data.copy()}
         
         # Generate weekly data (Friday end-of-week)
-        price_cols = [col for col in data.columns if col in ['Open', 'High', 'Low', 'Close', 'Adj_Close', 'Volume']]
+        price_cols = [col for col in data.columns if col in ['Open', 'High', 'Low', 'Close', 'Adj_Close', 'Adj Close', 'Volume']]
         if price_cols:
-            weekly_resampled = data[price_cols].resample('W-FRI').last()
+            weekly_resampled = data[price_cols].resample('W-FRI').last(skipna=False)
             
             # Handle dividends separately for weekly (sum within week)
             if 'Dividends' in data.columns:
                 div_weekly = data[['Dividends']].resample('W-FRI').sum()
                 weekly_resampled = pd.concat([weekly_resampled, div_weekly], axis=1)
             
-            frequencies["weekly"] = weekly_resampled.dropna(how='all')
+            frequencies["weekly"] = weekly_resampled
         
         # Generate monthly data (month-end)
         if price_cols:
-            monthly_resampled = data[price_cols].resample('ME').last()
+            monthly_resampled = data[price_cols].resample('ME').last(skipna=False)
             
             # Handle dividends separately for monthly (sum within month)
             if 'Dividends' in data.columns:
                 div_monthly = data[['Dividends']].resample('ME').sum()
                 monthly_resampled = pd.concat([monthly_resampled, div_monthly], axis=1)
             
-            frequencies["monthly"] = monthly_resampled.dropna(how='all')
+            frequencies["monthly"] = monthly_resampled
         
         return frequencies
 
@@ -336,7 +385,7 @@ class UniversalYahooFetcher:
 
         for data_type in data_types:
             if data_type == "close" and "Close" in data.columns:
-                series = data["Close"].dropna()
+                series = data["Close"]
                 df = pd.DataFrame({
                     'Ticker': ticker,
                     'Data_Type': 'Close',
@@ -345,7 +394,7 @@ class UniversalYahooFetcher:
                 result_data.append(df)
 
             elif data_type == "adj_close" and "Adj Close" in data.columns:
-                series = data["Adj Close"].dropna()
+                series = data["Adj Close"]
                 df = pd.DataFrame({
                     'Ticker': ticker,
                     'Data_Type': 'Adj_Close',
@@ -409,6 +458,8 @@ class UniversalYahooFetcher:
                 aggfunc='first'  # Use first for price data, sum for dividends later
             )
 
+            pivot_data = pivot_data.reindex(ticker_data.index.unique().sort_values())
+
             # Apply resampling
             if target_frequency == "weekly":
                 resampled_pivot = self._resample_to_weekly(pivot_data)
@@ -423,7 +474,7 @@ class UniversalYahooFetcher:
             # Convert back to long format
             resampled_long = []
             for data_type in resampled_pivot.columns:
-                series = resampled_pivot[data_type].dropna()
+                series = resampled_pivot[data_type]
                 if data_type == 'Dividends':
                     series = series[series > 0]  # Keep only positive dividends
 
@@ -446,8 +497,8 @@ class UniversalYahooFetcher:
 
     def _resample_to_weekly(self, data: pd.DataFrame) -> pd.DataFrame:
         """Resample to weekly frequency (Friday close)."""
-        price_cols = [col for col in data.columns if col in ['Open', 'High', 'Low', 'Close', 'Adj_Close', 'Volume']]
-        resampled = data[price_cols].resample('W-FRI').last()
+        price_cols = [col for col in data.columns if col in ['Open', 'High', 'Low', 'Close', 'Adj_Close', 'Adj Close', 'Volume']]
+        resampled = data[price_cols].resample('W-FRI').last(skipna=False)
 
         if 'Dividends' in data.columns:
             div_resampled = data[['Dividends']].resample('W-FRI').sum()
@@ -457,8 +508,8 @@ class UniversalYahooFetcher:
 
     def _resample_to_monthly(self, data: pd.DataFrame) -> pd.DataFrame:
         """Resample to monthly frequency (month-end)."""
-        price_cols = [col for col in data.columns if col in ['Open', 'High', 'Low', 'Close', 'Adj_Close', 'Volume']]
-        resampled = data[price_cols].resample('ME').last()
+        price_cols = [col for col in data.columns if col in ['Open', 'High', 'Low', 'Close', 'Adj_Close', 'Adj Close', 'Volume']]
+        resampled = data[price_cols].resample('ME').last(skipna=False)
 
         if 'Dividends' in data.columns:
             div_resampled = data[['Dividends']].resample('ME').sum()
@@ -529,99 +580,72 @@ class UniversalYahooFetcher:
 
     def _load_fallback_cache(self, tickers: List[str], frequency: str = "monthly", start_date: Optional[str] = None, end_date: Optional[str] = None) -> Optional[pd.DataFrame]:
         """Load data from frequency-specific individual fallback cache files with date filtering."""
-        try:
-            all_ticker_data = []
-            loaded_tickers = []
-            
-            for ticker in tickers:
-                # First, try to load the specific frequency
-                cache_file = os.path.join(self.fallback_dir, f"{ticker}_{frequency}_cache.pkl")
-                ticker_data = None
-                
-                if os.path.exists(cache_file):
-                    try:
-                        ticker_data = pd.read_pickle(cache_file)
-                        loaded_tickers.append(ticker)
-                    except Exception as e:
-                        print(f"⚠️  Failed to load {frequency} cache for {ticker}: {e}")
-                
-                # Fallback: if specific frequency not found, try daily + resample
-                if ticker_data is None:
-                    daily_cache_file = os.path.join(self.fallback_dir, f"{ticker}_daily_cache.pkl")
-                    if os.path.exists(daily_cache_file):
-                        try:
-                            print(f"🔄 Resampling daily data to {frequency} for {ticker}")
-                            daily_data = pd.read_pickle(daily_cache_file)
-                            
-                            # Convert back to raw format for resampling
-                            raw_format_data = self._convert_standardized_to_raw(daily_data)
-                            
-                            # Resample to requested frequency
-                            frequencies = self._resample_data(raw_format_data, frequency)
-                            target_freq_data = frequencies.get(frequency, pd.DataFrame());
-                            
-                            if not target_freq_data.empty:
-                                # Convert back to standardized format
-                                ticker_data = self._extract_data_types(target_freq_data, ticker, ["close", "adj_close", "dividends"])
-                                loaded_tickers.append(ticker)
-                                
-                                # Save the resampled data for future use
-                                resampled_cache_file = os.path.join(self.fallback_dir, f"{ticker}_{frequency}_cache.pkl")
-                                ticker_data.to_pickle(resampled_cache_file)
-                                
-                        except Exception as e:
-                            print(f"⚠️  Failed to resample daily data for {ticker}: {e}")
-                    else:
-                        print(f"📁 No cache found for {ticker} (checked {frequency} and daily)")
-                
-                # Apply date filtering to cached data (CRITICAL FIX)
-                if ticker_data is not None:
-                    ticker_data = self._apply_date_filtering(ticker_data, start_date, end_date)
-                    if not ticker_data.empty:
-                        all_ticker_data.append(ticker_data)
-                    else:
-                        print(f"⚠️  No data for {ticker} after date filtering ({start_date} to {end_date})")
-            
-            if all_ticker_data:
-                combined_data = pd.concat(all_ticker_data, ignore_index=False)
-                combined_data = combined_data.sort_index()
-                print(f"📁 Loaded {len(loaded_tickers)}/{len(tickers)} tickers from cache ({frequency} frequency)")
-                # Apply date filtering once more to combined data for consistency
-                combined_data = self._apply_date_filtering(combined_data, start_date, end_date)
-                print(f"📅 Applied date filter: {start_date} to {end_date or 'today'}")
-                return combined_data
-            else:
-                print(f"📁 No cache data found for any requested tickers ({frequency} frequency)")
-                return None
-                
-        except Exception as e:
-            print(f"⚠️  Failed to load fallback cache: {e}")
-            return None
+        start, end = _date_bounds(start_date, end_date)
+        if frequency not in ('daily', 'weekly', 'monthly'):
+            raise ValueError(f"Unsupported frequency: {frequency}")
+        # A pre-aggregated observation cannot be split at a mid-period boundary.
+        partial = False
+        if frequency != 'daily':
+            period = 'W-FRI' if frequency == 'weekly' else 'M'
+            partial = any(d is not None and d != d.to_period(period).start_time
+                          for d in (start, end))
 
-    def _apply_date_filtering(self, data: pd.DataFrame, start_date: Optional[str] = None, end_date: Optional[str] = None) -> pd.DataFrame:
-        """Apply date filtering to cached data, similar to how Yahoo API handles date ranges."""
-        if data.empty:
-            return data
-            
-        try:
-            # Make a copy to avoid modifying original data
-            filtered_data = data.copy()
-            
-            # Apply start_date filter
-            if start_date:
-                start_dt = pd.to_datetime(start_date)
-                filtered_data = filtered_data[filtered_data.index >= start_dt]
-                
-            # Apply end_date filter
-            if end_date:
-                end_dt = pd.to_datetime(end_date)
-                filtered_data = filtered_data[filtered_data.index <= end_dt]
-                
-            return filtered_data
-            
-        except Exception as e:
-            print(f"⚠️  Date filtering failed: {e}")
-            return data  # Return original data if filtering fails
+        frames = []
+        for ticker in tickers:
+            folder = Path(self.fallback_dir)
+            target = folder / f"{ticker}_{frequency}_cache.pkl"
+            daily = folder / f"{ticker}_daily_cache.pkl"
+            candidates = [target]
+            if frequency != 'daily':
+                candidates = [daily, target] if partial else [target, daily]
+            for path in candidates:
+                if not path.is_file():
+                    continue
+                try:
+                    data = pd.read_pickle(path)
+                    if not data['Ticker'].eq(ticker).all():
+                        raise ValueError("Ticker does not match cache filename")
+                    full_index = data.index.unique().sort_values()
+                    data = self._apply_date_filtering(data, start, end)
+                    if data.empty:
+                        continue
+                    if path == daily and frequency != 'daily':
+                        # Keep the original daily-cache conversion, but filter before aggregation.
+                        raw = self._convert_standardized_to_raw(data)
+                        period_data = self._resample_data(raw, frequency).get(frequency)
+                        if period_data is None:
+                            continue
+                        data = self._extract_data_types(
+                            period_data, ticker, ['adj_close', 'close', 'dividends', 'volume'])
+                        # Never overwrite a cache or save a partial window as full history.
+                        if not partial and full_index.equals(raw.index) and not target.exists() and not data.empty:
+                            try:
+                                data.to_pickle(target)
+                            except OSError as exc:
+                                warnings.warn(f"Could not cache {target.name}: {exc}")
+                    elif partial and not data.empty:
+                        # Without daily prices only fully enclosed periods are knowable.
+                        if start is not None:
+                            data = data[data.index.to_period(period).start_time >= start]
+                        warnings.warn(f"{ticker}: only complete cached periods can be used.")
+                    if not data.empty and data['Value'].notna().any():
+                        frames.append(data)
+                        break
+                except Exception as exc:
+                    warnings.warn(f"Cannot use {path.name}: {exc}")
+
+        if not frames:
+            return None
+        return pd.concat(frames).sort_index()
+
+    def _apply_date_filtering(self, data: pd.DataFrame, start_date=None, end_date=None) -> pd.DataFrame:
+        """Use the same inclusive start and exclusive end as Yahoo."""
+        start, end = _date_bounds(start_date, end_date)
+        if start is not None:
+            data = data[data.index >= start]
+        if end is not None:
+            data = data[data.index < end]
+        return data
 
     def _create_enhanced_metadata(self, ticker_data: pd.DataFrame, ticker: str, ticker_mapping_data: dict = None) -> dict:
         """Create enhanced metadata for individual ticker."""
@@ -1072,6 +1096,7 @@ class UniversalYahooFetcher:
             }
             
             pivoted = pivoted.rename(columns=column_mapping)
+            pivoted = pivoted.reindex(standardized_data.index.unique().sort_values())
             return pivoted
             
         except Exception as e:
@@ -1100,6 +1125,9 @@ class UniversalYahooFetcher:
                 return pd.read_pickle(cache_file)
             return None
         
+        if from_freq != "daily" or to_freq not in ("weekly", "monthly"):
+            raise ValueError("Only daily cache data can reconstruct weekly or monthly prices.")
+
         # Check if source frequency exists
         source_cache_file = os.path.join(self.fallback_dir, f"{ticker}_{from_freq}_cache.pkl")
         if not os.path.exists(source_cache_file):

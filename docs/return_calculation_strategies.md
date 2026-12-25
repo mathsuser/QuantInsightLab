@@ -2,6 +2,8 @@
 
 This document outlines three fundamental approaches to handling returns and dividends in investment strategies, with a focus on their real-world applications, calculation methodologies, and implications for wealth accumulation.
 
+> **Q04 · AI-assisted clarification.** The three strategies below describe what an investor can do with income. The [return calculator](compute_returns_universal_guide.md) supplies price changes, total returns and cash distributions. Tracking a cash balance or purchasing additional units belongs to the wealth simulation. If January is the first return we want to measure, include December’s closing price as the starting valuation. With January alone, the calculator records an initial zero.
+
 ## Return Conventions and Timing Assumptions
 
 ### Month-End (ME) Convention

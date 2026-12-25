@@ -452,8 +452,9 @@ def test_returns_with_missing_dates_duplicates_nans():
     assert 'Return' in returns.columns
     # Should not have more rows than unique dates
     assert len(returns) <= len(set(dates))
-    # Should not raise, and NaN returns should be handled (either 0 or NaN)
-    assert returns['Return'].isnull().sum() >= 0
+    # A missing quote invalidates both adjacent changes.
+    gaps = returns.index[returns['Return'].isna()]
+    assert gaps.tolist() == list(pd.to_datetime(['2025-01-03', '2025-01-05', '2025-01-09']))
 
 def test_returns_all_nan_prices():
     """

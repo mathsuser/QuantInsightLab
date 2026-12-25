@@ -16,6 +16,7 @@ import pandas as pd
 import sys
 import os
 from datetime import datetime, timedelta
+import pytest
 
 # Add the src directory to Python path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -25,7 +26,37 @@ sys.path.insert(0, src_path)
 
 from shared.universal_yahoo_fetcher import UniversalYahooFetcher
 
-def test_cache_date_filtering_basic():
+# AI-assisted offline checks. Keep the original interactive diagnostics below.
+
+
+@pytest.fixture
+def cached(tmp_path):
+    dates = pd.date_range('2025-01-01', periods=4, name='Date')
+    prices = pd.DataFrame({'Ticker': 'AAA', 'Data_Type': 'Close', 'Value': range(100, 104)}, index=dates)
+    prices.to_pickle(tmp_path / 'AAA_daily_cache.pkl')
+    return UniversalYahooFetcher(str(tmp_path))
+
+
+def test_cache_date_filtering_basic(cached):
+    result = cached._load_fallback_cache(['AAA'], 'daily', '2025-01-02', '2025-01-04')
+    assert result.Value.tolist() == [101, 102]
+
+
+def test_cache_vs_api_consistency(cached, monkeypatch):
+    raw = pd.DataFrame({'Close': [101, 102]}, index=pd.date_range('2025-01-02', periods=2, name='Date'))
+    monkeypatch.setattr(cached, '_fetch_from_yahoo', lambda **kwargs: raw)
+    direct = cached.fetch_yahoo_universal('AAA', frequency='daily', start_date='2025-01-02', end_date='2025-01-04')
+    fallback = cached._load_fallback_cache(['AAA'], 'daily', '2025-01-02', '2025-01-04')
+    pd.testing.assert_frame_equal(direct, fallback, check_freq=False)
+
+
+def test_edge_case_date_filtering(cached):
+    assert cached._load_fallback_cache(['AAA'], 'daily', '2030-01-01') is None
+    with pytest.raises(ValueError):
+        cached._load_fallback_cache(['AAA'], 'daily', 'invalid')
+
+
+def manual_cache_date_filtering_basic():
     """Test 1: Basic date filtering with cache data"""
     print("\n" + "="*60)
     print("🧪 TEST 1: Basic Cache Date Filtering")
@@ -74,8 +105,8 @@ def test_cache_date_filtering_basic():
                 min_date = filtered_data.index.min()
                 max_date = filtered_data.index.max()
                 
-                if min_date >= pd.to_datetime(start_date) and max_date <= pd.to_datetime(end_date):
-                    print(f"✅ Date boundaries correct: {min_date.date()} >= {start_date}, {max_date.date()} <= {end_date}")
+                if min_date >= pd.to_datetime(start_date) and max_date < pd.to_datetime(end_date):
+                    print(f"✅ Date boundaries correct: {min_date.date()} >= {start_date}, {max_date.date()} < {end_date}")
                     return True
                 else:
                     print(f"❌ Date boundaries incorrect: {min_date.date()}, {max_date.date()}")
@@ -90,7 +121,7 @@ def test_cache_date_filtering_basic():
         print(f"❌ Failed to load filtered cache: {e}")
         return False
 
-def test_cache_vs_api_consistency():
+def manual_cache_vs_api_consistency():
     """Test 2: Compare cache filtering with API call (conceptual - rate limited)"""
     print("\n" + "="*60)
     print("🧪 TEST 2: Cache vs API Date Consistency (Conceptual)")
@@ -118,7 +149,7 @@ def test_cache_vs_api_consistency():
             start_dt = pd.to_datetime(start_date)
             end_dt = pd.to_datetime(end_date)
             
-            dates_in_range = cache_data.index[(cache_data.index >= start_dt) & (cache_data.index <= end_dt)]
+            dates_in_range = cache_data.index[(cache_data.index >= start_dt) & (cache_data.index < end_dt)]
             
             if len(dates_in_range) == len(cache_data):
                 print("✅ All cache dates within requested range")
@@ -151,7 +182,7 @@ def test_cache_vs_api_consistency():
         print(f"❌ Cache consistency test failed: {e}")
         return False
 
-def test_edge_case_date_filtering():
+def manual_edge_case_date_filtering():
     """Test 3: Edge cases for date filtering"""
     print("\n" + "="*60)
     print("🧪 TEST 3: Edge Case Date Filtering")
@@ -202,7 +233,7 @@ def test_edge_case_date_filtering():
     single_date = "2020-06-01"
     
     try:
-        single_data = fetcher._load_fallback_cache([test_ticker], frequency, single_date, single_date)
+        single_data = fetcher._load_fallback_cache([test_ticker], frequency, single_date, "2020-06-02")
         if single_data is not None:
             print(f"✅ Single date range returned {len(single_data)} records")
             edge_test_3 = True
@@ -229,9 +260,9 @@ def main():
     print(f"\n⏰ Test started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     
     try:
-        results.append(("Basic Date Filtering", test_cache_date_filtering_basic()))
-        results.append(("Cache vs API Consistency", test_cache_vs_api_consistency()))
-        results.append(("Edge Case Filtering", test_edge_case_date_filtering()))
+        results.append(("Basic Date Filtering", manual_cache_date_filtering_basic()))
+        results.append(("Cache vs API Consistency", manual_cache_vs_api_consistency()))
+        results.append(("Edge Case Filtering", manual_edge_case_date_filtering()))
         
     except Exception as e:
         print(f"\n❌ Critical test failure: {e}")

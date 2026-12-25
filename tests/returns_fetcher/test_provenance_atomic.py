@@ -50,7 +50,7 @@ def test_provenance_atomic(tmp_path, monkeypatch):
         def fetch_yahoo_universal(self, **kwargs):
             return {'AAPL': [1, 2], 'MSFT': [1, 2]}
 
-    monkeypatch.setattr(mod, 'UniversalYahooFetcher', lambda: DummyFetcher())
+    monkeypatch.setattr(mod, 'UniversalYahooFetcher', lambda fallback_dir: DummyFetcher())
 
     class FakeDF:
         def __init__(self, payload):
@@ -69,7 +69,7 @@ def test_provenance_atomic(tmp_path, monkeypatch):
         if rt == 'total_return':
             return (FakeDF([1, 2]), FakeDF([1]), {'note': 'meta'})
         else:
-            return (FakeDF([1, 2]), {'note': 'meta_basic'})
+            return (FakeDF([1, 2]), FakeDF([]), {'note': 'meta_basic'})
 
     monkeypatch.setattr(mod, 'compute_returns_universal', fake_compute)
 
@@ -80,3 +80,8 @@ def test_provenance_atomic(tmp_path, monkeypatch):
     assert not list(out_dir.rglob('*_metadata.json'))
     # No leftover tmp provenance files
     assert not list(out_dir.rglob('provenance_*.json.tmp'))
+
+    files = mod.json.loads((Path(args.output_root) / f'provenance_{args.date}.json').read_text())['generated_files']
+    assert len(files) == 3
+    assert {entry['file_type'] for entry in files} == {'total_returns', 'basic_returns', 'dividends'}
+    assert all(Path(entry['path']).is_file() for entry in files)

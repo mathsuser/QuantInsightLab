@@ -21,6 +21,7 @@ Contract:
 Author: Fatima-Ezzahra Jabiri
 Created: 2025-11-05
 """
+from datetime import datetime, timezone
 import argparse
 import json
 import os
@@ -38,7 +39,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR,  "../.."))
 sys.path.append(os.getcwd())  
 
 
-from src.shared.universal_yahoo_fetcher import UniversalYahooFetcher
+from src.shared.universal_yahoo_fetcher import UniversalYahooFetcher, latest_fallback
 from src.performance.compute_returns_universal import compute_returns_universal
 
 LOG = logging.getLogger("fetch_mvo_returns")
@@ -102,10 +103,10 @@ def main():
 
     # Prepare output directory
     output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # Fetcher setup
-    fetcher = UniversalYahooFetcher(str(FALLBACK_GLOB_PREFIX))  # fallback cache not used for MVO
+    fallback = latest_fallback(DATA_RAW) or FALLBACK_GLOB_PREFIX
+    if not args.dry_run:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        fetcher = UniversalYahooFetcher(str(fallback))
 
     for frequency in args.frequency:
         freq_code = FREQUENCY_MAP.get(frequency, "D")
@@ -115,14 +116,14 @@ def main():
             continue
         try:
             # print the full repo address for fallback cache
-            LOG.info(f"Using fallback cache: {FALLBACK_GLOB_PREFIX}")
+            LOG.info(f"Using fallback cache: {fallback}")
             data = fetcher.fetch_yahoo_universal(
                 tickers=tickers,
                 start_date=args.start_date,
                 end_date=args.end_date,
                 frequency=frequency,
                 data_types=["close", "adj_close", "dividends"],
-                    use_fallback=True,
+                use_fallback=True,
                 save_fallback=False
             )
             LOG.info(f"Fetched {len(data)} entries for {frequency}")
@@ -138,7 +139,8 @@ def main():
                     "frequency": frequency,
                     "dropped_tickers": missing_tickers,
                     "reason": "No cache or price data found",
-                    "timestamp": str(Path().cwd())
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "coverage": data.attrs.get("coverage", {})
                 }
                 drop_meta_path = output_dir / f"{args.universe_id}_{frequency}_dropped_tickers.json"
                 with open(drop_meta_path, "w") as f:
@@ -172,6 +174,9 @@ def main():
         except Exception as e:
             LOG.error(f"Error computing returns: {e}")
             continue
+        # Preserve coverage and calculation conventions with the saved series.
+        rets_df.attrs['calculation'] = meta
+        rets_basic_df.attrs['calculation'] = meta_basic
         # Save outputs
         total_path = output_dir / f"{args.universe_id}_{frequency}_total_returns.pkl"
         basic_path = output_dir / f"{args.universe_id}_{frequency}_basic_returns.pkl"

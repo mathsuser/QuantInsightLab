@@ -1,5 +1,22 @@
 # 🔍 Universal Fetcher Code Walkthrough
 
+## Q04 · Reading the current implementation
+
+*AI-assisted reading notes · Phase 1*
+
+Follow one ticker through [UniversalYahooFetcher](../src/shared/universal_yahoo_fetcher.py). Start with `fetch_yahoo_universal()` and compare two ways of obtaining a monthly observation.
+
+1. **Direct request.** Follow `_fetch_from_yahoo()`, `_process_yahoo_data()`, `_apply_date_filtering()` and `_resample_to_frequency()`.
+2. **Fallback.** In `_load_fallback_cache()`, look first for the requested frequency. When reconstructing from daily data, follow `_convert_standardized_to_raw()`, `_resample_data()` and `_extract_data_types()`. Notice how `Adj_Close` becomes `Adj Close` and is converted back.
+3. **Compare.** Suppose Friday's price is missing. Thursday's close tells us what the investment was worth on Thursday. Substituting it for a missing Friday observation changes the question. The [regression examples](../tests/returns_fetcher/test_q04_pipeline.py) check that the final row survives in both paths.
+
+See the [acquisition guide](universal_fetcher_guide.md) for supported options, cache precedence and partial periods.
+
+<details>
+<summary>Original research notes and earlier examples</summary>
+
+> These notes preserve the earlier design. Their code snippets, automatic caching claims and performance or readiness statements may describe an earlier version. Use the Phase 1 instructions above for the current interface. Historical timings were not reproduced.
+
 ## Core Structure
 
 The universal fetcher is built around a main class with comprehensive multi-frequency caching and automatic fallback:
@@ -413,3 +430,5 @@ metadata = {
 - Smart caching strategy
 
 This design allows `fetch_asset_class_data.py` to be updated with a single function call while maintaining all the flexibility needed for different data sources and formats.
+
+</details>

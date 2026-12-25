@@ -89,6 +89,7 @@ def standardize_data(df, asset=None, source=None, frequency=None, multi_ticker=F
             df = df.drop_duplicates(subset=subset_cols)
             df = df.set_index('Date')
             df = df.sort_index()
+        observation_dates = df.index.unique()
         if multi_ticker or df['Ticker'].nunique() > 1:
             # Pivot on both Ticker and Data_Type for multi-ticker
             df = df.pivot_table(index=df.index, columns=['Ticker', 'Data_Type'], values='Value', aggfunc='first')
@@ -98,6 +99,8 @@ def standardize_data(df, asset=None, source=None, frequency=None, multi_ticker=F
             # Single ticker: pivot as before, no renaming
             df = df.pivot_table(index=df.index, columns='Data_Type', values='Value', aggfunc='first')
             df.columns.name = None
+        # A missing quote must not disappear during the pivot.
+        df = df.reindex(observation_dates)
 
     df = df.copy()
     # Ensure Date is datetime and set as index

@@ -8,7 +8,7 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 ## From prices to wealth
 
-**Q04 · How do we obtain comparable series of returns?** Start with the [fetcher walkthrough](../universal_fetcher_walkthrough.md), then follow [acquisition](../../scripts/fetch_returns.py), [standardization](../../src/shared/standardize_data.py) and [return calculation](../../src/performance/compute_returns_universal.py). Check dates, missing prices and dividend treatment before combining series. The [Colab experiment](../../tools/ticker_extraction_colab/colab_universal_fetcher_test.ipynb) installs packages, downloads data and can delete a cache.
+**Q04 · How do we obtain comparable series of returns?** Start with the [acquisition and caching conventions](../universal_fetcher_guide.md) and [worked return example](../compute_returns_universal_guide.md). Read the [fetcher walkthrough](../universal_fetcher_walkthrough.md), then follow [acquisition](../../scripts/fetch_returns.py), [standardization](../../src/shared/standardize_data.py) and [return calculation](../../src/performance/compute_returns_universal.py). Check dates, missing prices and dividend treatment before combining series. The [Colab experiment](../../tools/ticker_extraction_colab/colab_universal_fetcher_test.ipynb) installs packages, downloads data and can delete a cache.
 
 **Q01 · What would an initial investment be worth?** In the [technical example](../../notebooks/performance/WealthJourney_2025_technical.ipynb), follow the [asset returns](../../src/performance/returns.py) through the [backtest](../../src/performance/backtest.py) and [performance measures](../../src/performance/statistics.py). Change the starting date or holding period in the [interactive example](../../notebooks/performance/Wealth_Journey_2025_Interactive.ipynb). These examples also have their own [historical data preparation](../../scripts/prepare_core_assets.py).
 
@@ -37,6 +37,22 @@ The Q numbers identify research questions. They do not imply that a study has be
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q04 offline verification
+
+*Phase 1 · AI-assisted verification notes*
+
+The four original Q04 failures in the Phase 0 table below were resolved. The three cache checks now use assertions with temporary data. The [acquisition tests](../../tests/returns_fetcher/test_q04_pipeline.py) and [return benchmarks](../../tests/compute_returns_universal/test_q04_conventions.py) cover both scripts, simulated outages, frequency conversions, missing prices, dividend treatment and synthetic Fama-French dates and units.
+
+From the repository root, after setup, run the same selection in a disposable copy with network access disabled.
+
+```bash
+uv run --locked --offline pytest -q --tb=short \
+  tests/returns_fetcher tests/universal_yahoo_fetcher tests/compute_returns_universal \
+  -k 'not (standardize_real_yahoo_data or standardize_xle or multi_ticker_monthly_returns_real_data or btc_weekly_returns_real_data or btc_legacy_vs_universal_returns)'
+```
+
+Python 3.13.16 · **81 passed, 6 deselected, 99 warnings**. The six exclusions are five live acquisition cases and a comparison with stored BTC pickles. The offline suite used synthetic data and mocked responses. It does not establish live provider availability, the completeness of historical caches or the accuracy of saved research datasets. The repository-wide run recorded 158 passes and the same ten outstanding failures in Q01, Q07 and Q11.
 
 ## Offline test selection
 

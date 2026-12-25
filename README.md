@@ -8,7 +8,13 @@ Suppose I had invested a given amount in the S&P 500. How much would I have toda
 
 These are three different questions. In QuantInsightLab, I explored them as I was learning about returns, portfolio construction and the estimation of risk. The [research map](docs/research/research_index.md) follows each question from the notes to the implementation and the examples.
 
-The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Each study still needs its own review.
+The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04 has since completed offline verification. The other studies remain open for individual review.
+
+### Q04 · How do we get from prices to returns?
+
+*Phase 1 · AI-assisted reading notes*
+
+A share rises from $100 to $110 and pays a $2 dividend. Did we earn 10% or 12%? Start with the [worked example](docs/compute_returns_universal_guide.md), then follow the [acquisition and caching workflow](docs/universal_fetcher_guide.md). The [offline results](docs/research/research_index.md#q04-offline-verification) explain which calculations were checked.
 
 ### Running the examples
 
@@ -30,6 +36,8 @@ The last command lists tests without running them. Some tests request live price
 ### Contributions
 
 The original project includes the research notes, code, notebooks and historical tests. During Phase 0, AI assistance was used for the uv configuration, two module import corrections, pytest discovery, verification and documentation. The existing tests were retained. No new financial calculations or tests were added in this phase.
+
+**Phase 1 · AI-assisted corrections and AI-generated regression tests.** The original acquisition design, manual Colab cache workflow and financial conventions were retained. AI assistance covered acquisition safeguards, cache and return corrections, historical test repairs, [pipeline regressions](tests/returns_fetcher/test_q04_pipeline.py), [numerical tests](tests/compute_returns_universal/test_q04_conventions.py), verification and the labeled documentation updates.
 
 ---
 

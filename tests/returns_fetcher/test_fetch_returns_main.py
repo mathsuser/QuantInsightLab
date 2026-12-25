@@ -24,9 +24,10 @@ class DummyFetcher:
         self.calls = []
 
     def fetch_yahoo_universal(self, **kwargs):
-        # record the call and return a small fake dataframe-like list
+        import pandas as pd
         self.calls.append(kwargs)
-        return [{'ticker': 'DUMMY', 'close': 1.0}]
+        return pd.DataFrame({'Ticker': 'DUMMY', 'Data_Type': 'Close', 'Value': [100., 110.]},
+                            index=pd.date_range('2025-01-01', periods=2, name='Date'))
 
 
 def test_main_dry_run(tmp_path, monkeypatch):
@@ -97,10 +98,11 @@ def test_main_fetch_calls_fetcher(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, 'resolve_asset_class_to_tickers', lambda ac, u: {'etf': {'ticker_json_file': '/tmp/fake_etf.json'}})
 
     dummy = DummyFetcher()
-    monkeypatch.setattr(mod, 'UniversalYahooFetcher', lambda: dummy)
+    monkeypatch.setattr(mod, 'UniversalYahooFetcher', lambda fallback_dir: dummy)
 
     # Run main (should call the dummy fetcher without raising)
     mod.main()
 
     # Ensure a fetch call was recorded
-    assert len(dummy.calls) >= 1
+    assert len(dummy.calls) == 1
+    assert len(list(Path(args.output_root).rglob('*.pkl'))) == 3

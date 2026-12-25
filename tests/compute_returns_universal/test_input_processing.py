@@ -79,14 +79,18 @@ def test_standardize_xle():
     print("Columns in standardized data:", std_df.columns.tolist())
     
 # Combined test for both asset_universe.json and asset_ticker_map.csv
-def test_standardize_asset_universe_and_ticker_map():
+def test_standardize_asset_universe_and_ticker_map(tmp_path):
     import json, csv
-    # Load tickers from asset_universe.json
-    with open('data/raw/asset_universe.json', 'r') as f:
+    universe = tmp_path / 'asset_universe.json'
+    universe.write_text(json.dumps({'asset_classes': {'equity_broad': {
+        'assets': {'sample': {'ticker': 'SYNTH'}}}}}))
+    with universe.open() as f:
         asset_universe = json.load(f)
     json_tickers = [v['ticker'] for v in asset_universe['asset_classes']['equity_broad']['assets'].values()]
     # Load tickers from asset_ticker_map.csv
-    with open('data/raw/asset_ticker_map.csv', 'r') as f:
+    mapping = tmp_path / 'asset_ticker_map.csv'
+    mapping.write_text('ticker\nSECOND\n')
+    with mapping.open() as f:
         reader = csv.DictReader(f)
         csv_tickers = [row['ticker'].strip() for row in reader]
     # Simulate universal-format data for all tickers

@@ -1,5 +1,65 @@
 # 📈 Universal Returns Calculation Guide
 
+## Q04 · What did we earn during the period?
+
+*AI-assisted technical notes and worked example · Phase 1*
+
+Suppose I bought one share at $100. At the end of the following period, the share is worth $110 and I have received $2 in dividends. My capital appreciation is 10%. If I include the income, I have earned 12%.
+
+What happens during the next period if the price increases to $121 and there is no further distribution? The return is 10%. A missing dividend entry in a sparse distribution series should not erase the $11 price increase.
+
+```python
+import pandas as pd
+from src.performance.compute_returns_universal import compute_returns_universal
+
+prices = pd.DataFrame(
+    {"Close": [100, 110, 121], "Dividends": [None, 2, None]},
+    index=pd.date_range("2024-12-31", periods=3, freq="ME", name="Date"),
+)
+basic = compute_returns_universal(
+    prices, freq="M", return_type="basic", include_dividends=False
+)
+total, dividends, metadata = compute_returns_universal(
+    prices, freq="M", return_type="total_return", return_meta=True
+)
+print(pd.concat([basic["Return"], total["Return"], dividends], axis=1,
+                keys=["Basic", "Total", "Dividend"]))
+```
+
+| Valuation date | Closing price | Dividend per share | Basic return | Total return |
+|---|---:|---:|---:|---:|
+| December 31 | $100 | $0 | 0% | 0% |
+| January 31 | $110 | $2 | 10% | 12% |
+| February 28 | $121 | $0 | 10% | 10% |
+
+The first valid valuation is the starting point. The initial zero is a convention. The function returns decimal values, so 12% appears as 0.12.
+
+### Which price enters the calculation?
+
+Let $P_t$ denote the closing price, $A_t$ the provider's adjusted close and $D_t$ the sum of cash distributions during period \(t\).
+
+| Request | Arithmetic return | Interpretation |
+|---|---|---|
+| Basic | $P_t/P_{t-1}-1$ | Price appreciation |
+| Total, adjusted prices available | $A_t/A_{t-1}-1$ | Provider's adjustment convention. Do not add dividends again. |
+| Total, closing prices only | $(P_t+D_t)/P_{t-1}-1$ | Distributions held as cash within the period |
+
+With `method="log"`, the result is $\ln(1+R_t)$. In the example, compounding the total returns gives $1.12\times1.10-1=23.2\%$. Keeping the dividend in cash through February gives 123 dollars on an initial 100, or 23%. The difference is the return earned on reinvested income. See the [strategy notes](return_calculation_strategies.md).
+
+### Reading the output
+
+- `return_type` chooses the formula. `include_dividends` controls whether the dividend series is returned separately. With `return_meta=True`, the result contains returns, dividends and metadata. The dividend output is empty if disabled.
+- For several assets, provide the [fetcher's long table](universal_fetcher_guide.md) with a Date index, Ticker, Data_Type and Value. Returns are grouped by ticker. A single asset has a Return column.
+- The scripts explicitly allow adjusted prices as a fallback for basic returns. If `adjusted_price_used` is true, a basic series may incorporate income. Check `price_column`, `used_cols` and the warnings before treating it as price appreciation.
+- A missing distribution contributes zero to the cash term. The missing mask and availability flag distinguish that assumption from observed income. They cannot prove that the provider reported every distribution.
+- For prices 100, missing, 121 and 125, arithmetic returns are 0, missing, missing and approximately 3.3058%. Log returns use the same eligible pairs. Daily calculations do not insert new calendar dates. A date absent from the input differs from a row with a missing quote.
+- Weeks end on Friday and months on the calendar month-end. Use the last observation and sum distributions. An explicitly missing final quote stays missing. The [regression cases](../tests/compute_returns_universal/test_q04_conventions.py) illustrate these conventions.
+
+<details>
+<summary>Original research notes and earlier examples</summary>
+
+> These notes preserve the earlier design. Their code snippets, automatic caching claims and performance or readiness statements may describe an earlier version. Use the Phase 1 instructions above for the current interface. Historical timings were not reproduced.
+
 ## Overview
 
 The Universal Returns Calculator (`compute_returns_universal.py`) provides a robust, production-ready solution for calculating asset returns across all asset classes and data formats in QuantInsightLab. It supports both single-asset and multi-ticker workflows, handles legacy and universal data formats, and ensures output consistency with the lab's data schema.
@@ -140,3 +200,5 @@ save_metadata(metadata, 'outputs/us_equities_monthly_returns_metadata.json')
 
 **Maintainer:** Fatima Ezzahra Jabiri  
 **Last Updated:** 2025-07-23
+
+</details>

@@ -1,5 +1,50 @@
 # 📡 Universal Yahoo Finance Fetcher Documentation
 
+## Q04 · From an investment universe to prices
+
+*AI-assisted technical notes · Phase 1, verified offline*
+
+Suppose we want to compare the monthly returns of the stocks in the S&P 100. Which stocks did we request? Which ones did we actually obtain? Before calculating a covariance matrix, I would first check whether I am still working with the same investment universe.
+
+### 1. Choose the universe
+
+From the repository root, inspect the intended requests without downloading prices or writing output files.
+
+```bash
+uv run --locked --offline python scripts/fetch_returns.py --asset-class us_equities --universe XLE --frequency daily monthly --dry-run
+uv run --locked --offline python scripts/MVO/fetch_mvo_returns.py --universe-id SP100 --frequency monthly --dry-run
+```
+
+The [general script](../scripts/fetch_returns.py) resolves sector lists and ETF or crypto universes. The [MVO script](../scripts/MVO/fetch_mvo_returns.py) reads the ticker list in `data/mvo_data/universes/<id>.json`. The general CLI rejects `--tickers`, `--missing-file`, `--missing-dir`, `--workers`, `--retries` and `--force`. The Python fetcher still accepts individual tickers.
+
+Keep `--dry-run` when exploring. The uv flag `--offline` controls package resolution. It cannot prevent a Python script from making network requests.
+
+### 2. Acquire daily observations
+
+The [fetcher](../src/shared/universal_yahoo_fetcher.py) requests daily Yahoo Finance observations with `auto_adjust=False`. This keeps Close and Adjusted Close separate. The scripts also request dividends. The long table has a Date index and three columns, Ticker, Data_Type and Value.
+
+Dates follow the interval `[start, end)`. Asking for January means starting January 1 and ending February 1. Weekly observations are labeled Friday and monthly observations are labeled on the last calendar day. A partial period can carry a later label than its last observation. The label alone does not establish full coverage.
+
+### 3. What happens when the request fails?
+
+- The scripts select the latest valid dated folder, for example `data/raw/fallback_cache_20250919/`. If none exists, they use `data/raw/fallback_cache/`. The selected folder is one inventory. The scripts do not combine vintages.
+- Yahoo is tried first. On failure, the fetcher looks for files such as `AAA_monthly_cache.pkl`. For a complete period it prefers that frequency, then tries `AAA_daily_cache.pkl`. For a partial period it prefers daily data so it can filter **before** aggregating. With only an aggregate cache it keeps complete periods within the request.
+- A missing final quote remains missing, including the final week or month. A complete daily cache can supply a missing weekly or monthly file. A filtered slice must never replace the full history.
+- The [Colab workflow](../tools/ticker_extraction_colab/README.md) is a separate manual cache preparation step. Automatic saving of a successful Yahoo request with `save_fallback=True` is unsupported. Only load trusted pickle files.
+
+### 4. Inspect what was saved
+
+For each successful request, the scripts save basic returns, total returns and dividends separately. Check `frame.attrs["coverage"]` for the requested, available and omitted tickers, source, cache folder and date bounds. A ticker can be available and still have gaps. A partial response does not trigger an automatic second acquisition for individual missing symbols.
+
+The return frames also carry `attrs["calculation"]`. The general script can write a run manifest with `--write-provenance`. MVO records omitted tickers in a separate JSON file when applicable. A failed acquisition skips that iteration. Check the current run's outputs before reusing files from an earlier run.
+
+Continue with the [return calculation example](compute_returns_universal_guide.md) or the [offline tests](research/research_index.md#q04-offline-verification).
+
+<details>
+<summary>Original research notes and earlier examples</summary>
+
+> These notes preserve the earlier design. Their code snippets, automatic caching claims and performance or readiness statements may describe an earlier version. Use the Phase 1 instructions above for the current interface. Historical timings were not reproduced.
+
 ## Overview
 
 The Universal Yahoo Finance Fetcher (`universal_yahoo_fetcher.py`) is a comprehensive data fetching solution that consolidates multiple Yahoo Finance data access patterns into a single, flexible interface. It's designed to handle various input formats and provide consistent, standardized output for financial data analysis.
@@ -618,3 +663,5 @@ Returns list of cached tickers filtered by category.
 Removes old cache files and rebuilds master index.
 
 ---
+
+</details>

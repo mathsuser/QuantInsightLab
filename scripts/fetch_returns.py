@@ -1,30 +1,10 @@
 """
 scripts/fetch_returns.py
 
-Minimal skeleton for the fetcher MVP. This script intentionally DOES NOT write or
-modify `data/raw/fallback_cache*`. Cache maintenance is out-of-scope and will be
-handled by a separate cache-management script.
-
-Usage examples (dry-run):
-
-  python scripts/fetch_returns.py --missing-file data/outputs/fetcher_outputs_20250920/missing_all_20250920.txt --dry-run
-
-Flags (minimal):
-  --missing-file PATH
-  --missing-dir PATH
-  --tickers T1 T2 ...
-  --output-root PATH
-  --date YYYYMMDD
-  --asset-class {equities,etf,crypto}
-  --universe NAME
-  --workers N
-  --force
-  --dry-run
-  --write-provenance
-
-This skeleton implements argument parsing, basic logging, loading of missing
-inputs and a `should_fetch()` helper that checks fallback cache presence without
-writing to it.
+Fetch basic returns, total returns and dividends from an existing universe.
+Example: python scripts/fetch_returns.py --asset-class etf --dry-run
+Manual tickers, missing-file processing, parallelism, retries and --force
+are unsupported. Cache inventories are managed separately.
 
 Author: Fatima-Ezzahra Jabiri
 Created: 2025-09-21
@@ -56,7 +36,7 @@ sys.path.append(os.getcwd())
 
 
 # real fetcher + returns
-from src.shared.universal_yahoo_fetcher import UniversalYahooFetcher
+from src.shared.universal_yahoo_fetcher import UniversalYahooFetcher, latest_fallback
 from src.performance.compute_returns_universal import compute_returns_universal
 
 
@@ -253,9 +233,9 @@ def resolve_asset_class_to_tickers(asset_class: str | list[str], universe: str |
 
 def parse_args():
     p = argparse.ArgumentParser(prog='fetch_asset_data')
-    p.add_argument('--missing-file', help='Aggregated missing tickers file')
-    p.add_argument('--missing-dir', help='Per-universe missing files directory')
-    p.add_argument('--tickers', nargs='+', help='Explicit list of tickers to fetch, example: AAPL MSFT ...')
+    p.add_argument('--missing-file', help='Unsupported: aggregated missing tickers file')
+    p.add_argument('--missing-dir', help='Unsupported: per-universe missing files directory')
+    p.add_argument('--tickers', nargs='+', help='Unsupported: direct ticker list')
     p.add_argument('--output-root', default=str(REPO_ROOT / 'data' / 'processed' / 'returns'), help='Base path for processed outputs')
     p.add_argument('--date', help='Run date YYYYMMDD (defaults to today)')
     p.add_argument('--asset-class', nargs='+', choices=['us_equities', 'etf', 'crypto'], help='Optional asset class (one or more), example: us_equities etf crypto')
@@ -263,12 +243,21 @@ def parse_args():
     p.add_argument('--start-date', help='Fetch start date YYYY-MM-DD', default='1995-01-01')
     p.add_argument('--end-date', help='Fetch end date YYYY-MM-DD', default=None)
     p.add_argument('--frequency', nargs='+', choices=['daily', 'weekly', 'monthly'], default=['daily'], help='Requested returns frequency(s). Pass one or more of: daily weekly monthly')
-    p.add_argument('--workers', type=int, default=8)
-    p.add_argument('--retries', type=int, default=3)
-    p.add_argument('--force', action='store_true', help='Re-generate processed outputs even if cache exists (does NOT write cache)')
+    p.add_argument('--workers', type=int, default=None, help='Unsupported: no parallel acquisition')
+    p.add_argument('--retries', type=int, default=None, help='Unsupported: no automatic retries')
+    p.add_argument('--force', action='store_true', help='Unsupported: force regeneration')
     p.add_argument('--dry-run', action='store_true', help='Show what would be fetched/skipped')
     p.add_argument('--write-provenance', action='store_true', help='Write provenance_{DATE}.json to outputs')
-    return p.parse_args()
+    args = p.parse_args()
+    for option in ('tickers', 'missing_file', 'missing_dir', 'workers', 'retries', 'force'):
+        value = getattr(args, option)
+        if value is not None and value is not False:
+            p.error(f"--{option.replace('_', '-')} is unsupported. Use --asset-class with the existing universe files.")
+    if not args.asset_class:
+        p.error('--asset-class is required')
+    if args.universe and 'us_equities' not in args.asset_class:
+        p.error('--universe requires --asset-class us_equities')
+    return args
 
 
 def setup_logging():
@@ -280,9 +269,8 @@ def setup_logging():
 
 
 def find_latest_fallback() -> Path | None:
-    # choose the most recent fallback_cache* directory if present
-    candidates = sorted(p for p in DATA_RAW.glob('fallback_cache*') if p.is_dir())
-    return candidates[-1] if candidates else None
+    local = DATA_RAW / 'fallback_cache'
+    return latest_fallback(DATA_RAW) or (local if local.is_dir() else None)
 
 
 def load_missing_input(missing_file: str | None, missing_dir: str | None) -> Dict[str, List[str]]:
@@ -321,8 +309,8 @@ def should_fetch(ticker: str, fallback_dir: Path | None) -> bool:
 
 
 def datetime_now_iso():
-    from datetime import datetime
-    return datetime.utcnow().isoformat() + 'Z'
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
 
 
 def save_metadata(metadata, out_path):
@@ -337,20 +325,14 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 def _sanitize_meta_for_json(meta: Any) -> Any:
-    # Keep simple types, otherwise convert to str or extract keys you need
+    if isinstance(meta, dict):
+        return {str(k): _sanitize_meta_for_json(v) for k, v in meta.items()}
+    if isinstance(meta, (list, tuple)):
+        return [_sanitize_meta_for_json(v) for v in meta]
     if isinstance(meta, (str, int, float, bool, type(None))):
         return meta
-    if isinstance(meta, dict):
-        out = {}
-        for k, v in meta.items():
-            try:
-                json.dumps({k: v})  # quick test for serializability
-                out[k] = v
-            except Exception:
-                out[k] = str(v)
-        return out
-    # fallback
     return str(meta)
+
 
 def build_provenance_entry(
     asset_class: str,
@@ -383,18 +365,7 @@ def write_provenance_file(provenance_root: Path, run_date: str, provenance: Dict
 
 
 def main():
-    """Entry point for the fetcher script.
-
-    Minimal behavior:
-    - Parse args, prepare outputs and fallback cache discovery.
-    - Resolve requested asset classes -> ticker files or universe JSONs via
-      resolve_asset_class_to_tickers().
-    - For ETF/crypto canonical JSON results: log bulk flow (dry-run will log and exit).
-    - For equities: load per-sector ticker files into `inputs` mapping.
-
-    Note: this function does not perform actual fetching here; it only prepares
-    inputs and logs the resolved universes (consistent with a dry-run skeleton).
-    """
+    """Resolve universes and generate returns unless running in dry-run mode."""
     # Parse CLI args and set module-global MAIN_ARGS for downstream helpers.
     args = parse_args()
     global MAIN_ARGS
@@ -408,17 +379,12 @@ def main():
 
     # Ensure outputs directory exists (safe, minimal side-effect).
     outputs_root = Path(args.output_root)
-    outputs_root.mkdir(parents=True, exist_ok=True)
+    if not args.dry_run:
+        outputs_root.mkdir(parents=True, exist_ok=True)
 
     # Find latest fallback cache directory (may be None).
     fallback = find_latest_fallback()
     LOG.info('Using fallback cache: %s', fallback)
-
-    # Load missing inputs from aggregated file / per-universe dir.
-    inputs = load_missing_input(args.missing_file, args.missing_dir)
-    if args.tickers:
-        # If explicit tickers provided on CLI, add under 'manual' key.
-        inputs['manual'] = list(args.tickers)
 
     # Resolve asset classes -> universe files / sector files.
     resolved = None
@@ -444,13 +410,15 @@ def main():
     # Collect provenance information for produced files (populated when --write-provenance)
     provenance: Dict[str, object] = {
         'run_date': run_date,
+        'coverage': [],
         'generated_files': []
     }
     
     
 
     if resolved:
-        fetcher = UniversalYahooFetcher(str(FALLBACK_GLOB_PREFIX))
+        if not args.dry_run:
+            fetcher = UniversalYahooFetcher(str(fallback or FALLBACK_GLOB_PREFIX))
         for frequency in frequencies:
             LOG.info('Processing frequency: %s', frequency)
             for ac, info in resolved.items():
@@ -479,6 +447,8 @@ def main():
                                 use_fallback=True,
                                 save_fallback=False
                             )
+                            coverage = getattr(data, 'attrs', {}).get('coverage', {})
+                            provenance['coverage'].append(dict(coverage, asset_class=ac, sector=None, frequency=frequency))
                             # Ensure nested dicts exist before assignment.
                             if ac not in price_data:
                                 price_data[ac] = {}
@@ -493,6 +463,7 @@ def main():
                             if ac not in price_data:
                                 price_data[ac] = {}
                             price_data[ac][frequency] = None
+                            continue
 
                         # Implement the returns computation here
                         try:
@@ -538,6 +509,9 @@ def main():
                             dividends_path = ac_dir / dividends_filename
                             
                             # Save the dataframes to pickle files
+                            if hasattr(rets_df, 'attrs'):
+                                rets_df.attrs['calculation'] = meta
+                                rets_basic_df.attrs['calculation'] = meta_basic
                             rets_df.to_pickle(returns_total_path)
                             rets_basic_df.to_pickle(returns_basic_path)
                             div_df.to_pickle(dividends_path)
@@ -612,6 +586,8 @@ def main():
                                     use_fallback=True,
                                     save_fallback=False
                                 )
+                                coverage = getattr(data, 'attrs', {}).get('coverage', {})
+                                provenance['coverage'].append(dict(coverage, asset_class=ac, sector=sector, frequency=frequency))
                                 if ac not in price_data:
                                     price_data[ac] = {}
                                 if frequency not in price_data[ac]:
@@ -625,6 +601,7 @@ def main():
                                 if frequency not in price_data[ac]:
                                     price_data[ac][frequency] = {}
                                 price_data[ac][frequency][sector] = None
+                                continue
                             LOG.info('Resolved sector %s -> %d tickers from %s', sector, len(tickers), path)
                         
                         
@@ -657,7 +634,6 @@ def main():
                             LOG.info('Computed %s basic returns for %s with %d entries', frequency, ac, len(rets_basic_df))
                             LOG.info('Computed %s dividends for %s with %d entries', frequency, ac, len(div_df))
 
-                            # Populate inputs mapping so downstream fetch logic can use it.
                             # Save returns to output directory
 
                             # create the repo at asset class level if it doesn't exist
@@ -676,6 +652,9 @@ def main():
                             dividends_path = ac_dir / dividends_filename
                             
                             # Save the dataframes to pickle files
+                            if hasattr(rets_df, 'attrs'):
+                                rets_df.attrs['calculation'] = meta
+                                rets_basic_df.attrs['calculation'] = meta_basic
                             rets_df.to_pickle(returns_total_path)
                             rets_basic_df.to_pickle(returns_basic_path)
                             div_df.to_pickle(dividends_path)
@@ -722,11 +701,7 @@ def main():
                             LOG.error('Error computing %s returns for sector %s: %s', frequency, sector, e)    
 
 
-        # This skeleton stops here for dry-run/preparation. Actual fetch invocation
-        # would follow (kept out-of-scope per repository conventions).
-
-        # If requested, write provenance summary JSON containing generated files
-        if args.write_provenance:
+        if args.write_provenance and not args.dry_run:
             try:
                 prov_path = write_provenance_file(outputs_root, run_date, provenance)
                 LOG.info('Wrote provenance to %s', prov_path)
