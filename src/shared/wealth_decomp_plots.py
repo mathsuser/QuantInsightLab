@@ -199,7 +199,8 @@ def plot_components_area(components_df, total_series=None, title="Wealth Compone
 
     # Matplotlib area
     plot_df = components_df[['Price', 'Dividends (Cash)', 'Interest-on-Interest']].copy()
-    ax = plot_df.plot.area(figsize=figsize, colormap='tab20c', alpha=0.85)
+    _, ax = plt.subplots(figsize=figsize)
+    ax.stackplot(plot_df.index, *plot_df.to_numpy().T, labels=plot_df.columns, alpha=0.85)
     if total_series is not None:
         ax.plot(total_series.index, total_series.values, color='black', linewidth=1.6, label='Total', zorder=5)
     ax.set_title(title)
@@ -227,7 +228,8 @@ def plot_percent_area(percent_df, title="Percent Shares of Total TR", figsize=(1
         fig.show()
         return fig
 
-    ax = percent_df.plot.area(figsize=figsize, colormap='tab20c', alpha=0.9)
+    _, ax = plt.subplots(figsize=figsize)
+    ax.stackplot(percent_df.index, *percent_df.to_numpy().T, labels=percent_df.columns, alpha=0.9)
     ax.set_title(title)
     ax.set_xlabel('Date')
     ax.set_ylabel('Percent (%)')
@@ -300,25 +302,29 @@ def plot_percent_area_algebraic(percent_df,
     return fig
 
 
-def plot_final_decomposition_bar(components_df, title="Final Wealth Decomposition", logy=True, use_plotly=False, figsize=(7, 4)):
-    """Plot final decomposition as a stacked bar (Initial + components) using the last row."""
+def plot_final_decomposition_bar(components_df, title="Final Wealth Decomposition", logy=False, use_plotly=False, figsize=(7, 4), *, percent=False):
+    """Plot signed terminal components, permitting log scale only for positive amounts."""
     final = components_df.iloc[-1]
     labels = final.index.tolist()
     values = final.values
+    if not np.isfinite(values).all():
+        raise ValueError("Final attribution is undefined")
+    logy = bool(logy and (values > 0).all() and not percent)
+    unit = "Percent (%)" if percent else "Dollars"
 
     if use_plotly and _HAS_PLOTLY:
         fig = go.Figure()
         fig.add_trace(go.Bar(x=labels, y=values, marker_color=['#8c8c8c', '#1f77b4', '#ff7f0e', '#2ca02c']))
-        fig.update_layout(title=title, yaxis_type='log' if logy else 'linear', template='plotly_white')
+        fig.update_layout(title=title, yaxis_title=unit, yaxis_type='log' if logy else 'linear', template='plotly_white')
         fig.show()
         return fig
 
     fig, ax = plt.subplots(figsize=figsize)
-    ax.bar(labels, values, color=[...])
+    ax.bar(labels, values, color=['#8c8c8c', '#1f77b4', '#ff7f0e', '#2ca02c'])
     if logy:
         ax.set_yscale('log')
     ax.set_title(title)
-    ax.set_ylabel('Dollars (log)' if logy else 'Dollars')
+    ax.set_ylabel(unit + (' (log)' if logy else ''))
     plt.tight_layout()
     plt.show()
     plt.close(fig)   # <- prevents a second display in notebooks

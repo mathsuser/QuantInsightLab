@@ -109,7 +109,7 @@ def render_decomposition(payload: Dict, ax=None):
 
     Behavior:
       - canonicalize payload
-      - detect percent vs absolute by row sums (mean near 100)
+      - use the explicit view supplied by the caller
       - call `plot_percent_area` or `plot_components_area`
       - display the resulting figure (same pattern as `wealth_plot_engine.py`)
     """
@@ -122,15 +122,7 @@ def render_decomposition(payload: Dict, ax=None):
         logger.warning("shared plot helpers not importable; showing placeholder")
         return _render_placeholder_ax("Plot helpers unavailable; check src/shared/wealth_decomp_plots.py")
 
-    # simple heuristic to detect percent-like data
-    try:
-        s = df.sum(axis=1).dropna()
-        mean_sum = float(s.mean()) if not s.empty else 0.0
-    except Exception:
-        mean_sum = 0.0
-
-    # percent-ish
-    if 90.0 <= mean_sum <= 110.0:
+    if payload.get("view", "absolute") == "percent":
         plot_percent_area(df, title=params.get("title", "Percent Shares"), use_plotly=True)
         return None
 
@@ -214,7 +206,7 @@ def run_decomp_engine(
         start, end = date_range
         try:
             start_dt = pd.to_datetime(start)
-            end_dt = pd.to_datetime(end)
+            end_dt = pd.to_datetime(end) + pd.offsets.MonthEnd(0)
         except Exception:
             print("Invalid date selection")
             return
@@ -282,25 +274,16 @@ def run_decomp_engine(
                         seen.add(col)
 
         # always include useful extras if present
-        for extra in ("Dividend", "CPI"):
+        for extra in ("Dividend", "CPI", "Price", "Coupon", "Rate", "Monthly Rate (decimal)"):
             if extra in df.columns and extra not in seen:
                 available_cols.append(extra)
                 seen.add(extra)
 
-        # slice to chosen columns or use full slice if none matched
-        if available_cols:
-            rets = df.loc[(df.index >= start_dt) & (df.index <= end_dt), available_cols].copy()
-        else:
-            rets = df[(df.index >= start_dt) & (df.index <= end_dt)].copy()
-        rets = rets.sort_index()
-
-        # CPI series and optional rf_series (from cash asset) forwarded to runner
-        cpi_series = rets['CPI'] if 'CPI' in rets.columns else None
-        rf_series = None
-        if 'cash' in asset_dict and 'returns' in asset_dict['cash']:
-            rf_raw = asset_dict['cash']['returns'].get('Monthly Rate (decimal)', None)
-            if rf_raw is not None:
-                rf_series = rf_raw.reindex(rets.index).dropna()
+        # Keep earlier CPI observations available when the backtest slices the period.
+        rets = df[available_cols].copy() if available_cols else df.copy()
+        cpi_series = rets.get("CPI")
+        cash = asset_dict.get("Cash", asset_dict.get("cash", {})).get("returns")
+        rf_series = cash.get("Monthly Rate (decimal)") if cash is not None else None
 
         try:
             # forward required options explicitly
@@ -344,12 +327,12 @@ def run_decomp_engine(
 
         # render each components DataFrame
         for label, comps in render_map.items():
-            payload = {'components': comps, 'title': label}
+            payload = {'components': comps, 'title': label, 'view': view}
             render_decomposition(payload)
             # optionally show final stacked bar
             if show_final:
                 try:
-                    plot_final_decomposition_bar(comps, title=f"{label} - Final", use_plotly=True)
+                    plot_final_decomposition_bar(comps, title=f"{label} - Final", use_plotly=True, percent=view == "percent")
                 except Exception:
                     logger.exception("plot_final_decomposition_bar failed")
 

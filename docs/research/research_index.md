@@ -11,7 +11,7 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 **Q01 · What would an initial investment be worth?** In the [technical example](../../notebooks/performance/WealthJourney_2025_technical.ipynb), follow the [asset returns](../../src/performance/returns.py) through the [backtest](../../src/performance/backtest.py) and [performance measures](../../src/performance/statistics.py). Change the starting date or holding period in the [interactive example](../../notebooks/performance/Wealth_Journey_2025_Interactive.ipynb). These examples also have their own [historical data preparation](../../scripts/prepare_core_assets.py).
 
-**Q02 · Where did the increase in wealth come from?** Revisit the Q01 examples alongside [return decomposition](../../src/performance/decompose_returns.py) and [dividend metrics](../../src/performance/dividend_metrics.py). Separate the price change, income and the effect of reinvesting that income. Then ask how inflation changes the interpretation of the final amount.
+**Q02 · Where did the increase in wealth come from?** Start with the [worked attribution examples](../wealth_attribution_and_return_decomposition.md). Revisit the Q01 examples alongside [return decomposition](../../src/performance/decompose_returns.py) and [dividend metrics](../../src/performance/dividend_metrics.py). Separate the price change, income and the effect of reinvesting that income. Then ask how inflation changes the interpretation of the final amount.
 
 **Q03 · What happens if we buy several assets and hold them?** Compare the [multi-asset example](../../notebooks/performance/Wealth_Journey_2025_multi_interactive.ipynb) with the [frequency-flexible engine](../../src/strategy/buy_and_hold/static_buy_and_hold.py) and the [monthly engine](../../src/strategy/buy_and_hold/buy_and_hold.py). Q01 and Q03 share return and performance conventions. Look at how the portfolio weights evolve as asset values change.
 
@@ -36,6 +36,24 @@ The Q numbers identify research questions. They do not imply that a study has be
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q02 offline verification
+
+*Phase 3 · AI-assisted verification record*
+
+The [attribution tests](../../tests/test_q02_attribution.py) and [dividend tests](../../tests/test_q02_dividend_metrics.py) use synthetic inputs. To repeat the targeted checks in an isolated copy with networking disabled and dependencies cached, run the following from the repository root.
+
+```bash
+uv sync --locked --offline --python 3.13
+uv pip check --offline
+uv run --locked --offline pytest -q tests/test_q02_attribution.py tests/test_q02_dividend_metrics.py
+```
+
+**39 Q02 cases passed** on Python 3.13.16. The two interfaces agreed in 18 comparisons across equity, cash and Treasury examples, two starting dates and three valuation settings. Hand calculations separately checked amounts and signs. Seven of the 39 cases cover rounding around zero and the preservation of small signed gains.
+
+The earlier Q01, Q03 and Q04 suites recorded 192 passes and six exclusions. The [repository-wide offline run](#offline-test-selection) recorded 235 passes, 16 exclusions and the same seven failures in Q07 and Q11. The counts overlap.
+
+Selected cells in the [technical](../../notebooks/performance/WealthJourney_2025_technical.ipynb) and [interactive](../../notebooks/performance/Wealth_Journey_2025_Interactive.ipynb) notebooks ran with synthetic inputs. These checks do not validate historical datasets or saved results. A separate inflation contribution remains deferred.
 
 ## Q01 and Q03 offline verification
 

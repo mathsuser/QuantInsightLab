@@ -8,7 +8,7 @@ Suppose I had invested a given amount in the S&P 500. How much would I have toda
 
 These are three different questions. In QuantInsightLab, I explored them as I was learning about returns, portfolio construction and the estimation of risk. The [research map](docs/research/research_index.md) follows each question from the notes to the implementation and the examples.
 
-The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01 and Q03 have since completed offline verification. The other studies remain open for individual review.
+The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03 and Q02 have since completed offline verification. The other studies remain open for individual review.
 
 ### Q04 · How do we get from prices to returns?
 
@@ -21,6 +21,10 @@ A share rises from $100 to $110 and pays a $2 dividend. Did we earn 10% or 12%? 
 *Phase 2 · AI-assisted reading notes*
 
 I buy ten shares and receive $20 in dividends. If I keep the money in cash, how much will I have at the end of the second month? What changes if I buy more shares? Follow the [three wealth paths and the two buy-and-hold engines](docs/bhn_backtest/wealth_and_buy_and_hold.md). Then compare the [offline verification results](docs/research/research_index.md#q01-and-q03-offline-verification) with the historical examples.
+
+### Q02 · Where did the increase in wealth come from?
+
+If I received $20 in dividends, why did I end up with $22 more than the value of my original shares? Follow the [worked calculations](docs/wealth_attribution_and_return_decomposition.md) from the purchase of ten shares to the final wealth in nominal and real terms. Then consider what happens if the share price falls after reinvestment.
 
 ### Running the examples
 
@@ -46,6 +50,8 @@ The original project includes the research notes, code, notebooks and historical
 **Phase 1 · AI-assisted corrections and AI-generated regression tests.** The original acquisition design, manual Colab cache workflow and financial conventions were retained. AI assistance covered acquisition safeguards, cache and return corrections, historical test repairs, [pipeline regressions](tests/returns_fetcher/test_q04_pipeline.py), [numerical tests](tests/compute_returns_universal/test_q04_conventions.py), verification and the labeled documentation updates.
 
 **Phase 2 · AI-assisted corrections and AI-generated regression tests.** I developed the historical wealth studies, the two backtesting engines and the original educational examples. AI assistance covered corrections to the calculations, alignment, summaries and notebook inputs, updates to existing tests, the [new regression suite](tests/strategy/buy_and_hold/test_phase2_regressions.py), offline verification and the labeled Phase 2 notes.
+
+**Phase 3 · AI-assisted corrections and AI-generated material.** I developed the original three-strategy comparison, decomposition functions, dividend analytics and notebook investigation. AI assistance covered the corrections, notebook and plotting updates, offline verification and research map. The [methodology guide](docs/wealth_attribution_and_return_decomposition.md), [attribution tests](tests/test_q02_attribution.py) and [dividend metric tests](tests/test_q02_dividend_metrics.py) were AI-generated.
 
 ---
 

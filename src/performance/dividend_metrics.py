@@ -21,6 +21,35 @@ import numpy as np
 from typing import Dict, Optional, Union, Tuple
 
 
+def _frequency(freq):
+    aliases = {"M": 12, "ME": 12, "Q": 4, "QE": 4, "A": 1, "Y": 1, "YE": 1}
+    if freq not in aliases:
+        raise ValueError("Expected monthly, quarterly or annual frequency")
+    return aliases[freq]
+
+
+def _dated(data, *, periods=None, allow_missing=False):
+    data = data.astype(float).copy()
+    data.index = pd.to_datetime(data.index)
+    dates = data.index
+    if data.empty or dates.hasnans or not dates.is_unique or not dates.is_monotonic_increasing:
+        raise ValueError("Expected unique chronological dates")
+    if periods:
+        grid = dates.to_period({12: "M", 4: "Q", 1: "Y"}[periods])
+        if not (np.diff(grid.asi8) == 1).all():
+            raise ValueError("Expected consecutive calendar periods. Record no payment explicitly as zero.")
+    if np.isinf(data.to_numpy()).any() or (not allow_missing and data.isna().to_numpy().any()):
+        raise ValueError("Missing or non-finite observations")
+    return data
+
+
+def _aligned(data, index):
+    aligned = _dated(data).reindex(index)
+    if aligned.isna().any():
+        raise ValueError("Missing observations on required dates")
+    return aligned
+
+
 def calculate_real_dividend_income(
     nominal_dividends: pd.Series,
     cpi: pd.Series,
@@ -52,13 +81,12 @@ def calculate_real_dividend_income(
         - Real Dividend Income
         - CPI Ratio (for transparency)
     """
-    if not isinstance(nominal_dividends.index, pd.DatetimeIndex):
-        nominal_dividends.index = pd.to_datetime(nominal_dividends.index)
-    if not isinstance(cpi.index, pd.DatetimeIndex):
-        cpi.index = pd.to_datetime(cpi.index)
-        
-    # Align series and handle missing values
-    aligned_data = pd.concat([nominal_dividends, cpi], axis=1, join='inner')
+    _frequency(freq)
+    nominal_dividends = _dated(nominal_dividends)
+    cpi = _aligned(cpi, nominal_dividends.index)
+    if (cpi <= 0).any():
+        raise ValueError("CPI levels must be positive")
+    aligned_data = pd.concat([nominal_dividends, cpi], axis=1)
     aligned_data.columns = ['Nominal_Dividend', 'CPI']
     
     # Calculate base CPI value
@@ -102,7 +130,7 @@ def calculate_yield_metrics(
     freq : str, default="ME"
         Frequency of the data ('M' for monthly, 'Q' for quarterly, 'A' for annual)
     forward_dividends : pd.Series, optional
-        Expected future dividends for forward yield calculation
+        Expected annual dividends per share at each observation date
         
     Returns
     -------
@@ -112,26 +140,14 @@ def calculate_yield_metrics(
         - TTM Dividend Yield
         - Forward Dividend Yield (if forward_dividends provided)
     """
-    # Ensure datetime index
-    price.index = pd.to_datetime(price.index)
-    dividends.index = pd.to_datetime(dividends.index)
-    
-    # Calculate annualization factor
-    annual_factor = {'ME': 12, 'Q': 4, 'A': 1}[freq]
-    
-    # Simple Dividend Yield (annualized point-in-time)
-    simple_yield = (dividends * annual_factor / price) * 100
-    
-    # TTM Dividend Yield
-    if freq == 'ME':
-        rolling_sum = dividends.rolling(window=12, min_periods=12).sum()
-    elif freq == 'Q':
-        rolling_sum = dividends.rolling(window=4, min_periods=4).sum()
-    else:  # Annual
-        rolling_sum = dividends
-        
-    ttm_yield = (rolling_sum / price) * 100
-    
+    annual_factor = _frequency(freq)
+    dividends = _dated(dividends, periods=annual_factor)
+    price = _aligned(price, dividends.index)
+    if (price <= 0).any():
+        raise ValueError("Prices must be positive")
+    simple_yield = dividends * annual_factor / price * 100
+    ttm_yield = dividends.rolling(annual_factor).sum() / price * 100
+
     result = pd.DataFrame({
         'Simple_Dividend_Yield': simple_yield,
         'TTM_Dividend_Yield': ttm_yield
@@ -139,7 +155,7 @@ def calculate_yield_metrics(
     
     # Add forward yield if provided
     if forward_dividends is not None:
-        forward_dividends.index = pd.to_datetime(forward_dividends.index)
+        forward_dividends = _aligned(forward_dividends, dividends.index)
         forward_yield = (forward_dividends / price) * 100
         result['Forward_Dividend_Yield'] = forward_yield
     
@@ -169,22 +185,16 @@ def calculate_real_yield_metrics(
         DataFrame with real yield metrics
     """
     # Annualize inflation rate if needed
-    if freq == 'ME':
-        annual_inflation = ((1 + inflation_rate).rolling(window=12).apply(np.prod) - 1) * 100
-    elif freq == 'Q':
-        annual_inflation = ((1 + inflation_rate).rolling(window=4).apply(np.prod) - 1) * 100
-    else:  # Annual
-        annual_inflation = inflation_rate * 100
-    
-    # Calculate real yields using Fisher equation
-    real_yields = pd.DataFrame()
-    for col in nominal_yields.columns:
-        nominal = nominal_yields[col] / 100  # Convert percentage to decimal
-        inflation = annual_inflation / 100
-        
-        real = ((1 + nominal) / (1 + inflation) - 1) * 100
-        real_yields[f'Real_{col}'] = real
-    
+    periods = _frequency(freq)
+    nominal_yields = _dated(nominal_yields, periods=periods, allow_missing=True)
+    inflation_rate = _dated(inflation_rate, periods=periods)
+    if (inflation_rate <= -1).any():
+        raise ValueError("Inflation must exceed -100%")
+    if not nominal_yields.index.isin(inflation_rate.index).all():
+        raise ValueError("Missing inflation observations")
+    gross = (1 + inflation_rate).rolling(periods).apply(np.prod, raw=True)
+    real_yields = ((1 + nominal_yields / 100).div(gross.reindex(nominal_yields.index), axis=0) - 1) * 100
+    real_yields = real_yields.add_prefix("Real_")
     return real_yields
 
 
@@ -209,24 +219,20 @@ def calculate_income_stability_metrics(
     -------
     Dict[str, float]
         Dictionary containing:
-        - Dividend Coverage Ratio
-        - Dividend Growth Rate
-        - Dividend Stability Score
-        - Payout Consistency Ratio
+        - Mean and volatility of valid year-over-year growth rates
+        - Positive growth share, payment consistency and recent growth
     """
-    # Calculate year-over-year growth rates
-    if freq == 'ME':
-        yoy_growth = dividends.pct_change(periods=12)
-    elif freq == 'Q':
-        yoy_growth = dividends.pct_change(periods=4)
-    else:  # Annual
-        yoy_growth = dividends.pct_change()
-    
-    # Calculate stability metrics
+    periods = _frequency(freq)
+    dividends = _dated(dividends, periods=periods)
+    if not isinstance(rolling_periods, int) or rolling_periods < 1:
+        raise ValueError("Expected a positive rolling window")
+    prior = dividends.shift(periods)
+    yoy_growth = dividends / prior.where(prior != 0) - 1
+    valid = yoy_growth.dropna()
     metrics = {
         'Mean_Growth_Rate': yoy_growth.mean() * 100,
         'Growth_Volatility': yoy_growth.std() * 100,
-        'Positive_Growth_Periods': (yoy_growth > 0).mean() * 100,
+        'Positive_Growth_Periods': (valid > 0).mean() * 100,
         'Payment_Consistency': (dividends > 0).mean() * 100,
         'Recent_Growth_Trend': yoy_growth.tail(rolling_periods).mean() * 100
     }
@@ -269,7 +275,7 @@ def calculate_cumulative_income(
     
     # Calculate cumulative sums
     result = pd.DataFrame({
-        'Cumulative_Nominal_Income': nominal_dividends.cumsum(),
+        'Cumulative_Nominal_Income': real_div_df['Nominal_Dividend'].cumsum(),
         'Cumulative_Real_Income_Today': real_div_df['Real_Dividend'].cumsum(),
     })
     

@@ -80,7 +80,7 @@ def run_decomposition_from_backtests(
     start_dt, end_dt : datetime-like
         Backtest window bounds.
     strategies : dict
-        Mapping with keys 'tr', 'po', 'acc' giving strategy identifiers or
+        Mapping with keys 'total_return', 'basic', 'accumulated' giving strategy identifiers or
         callables to pass as the `strategy` parameter to `backtest_fn`.
     initial_wealth : float
         Starting capital for each backtest.
@@ -94,9 +94,10 @@ def run_decomposition_from_backtests(
     Returns
     -------
     dict
-        {'wealth_dfs': {'tr': df_tr, 'po': df_po, 'acc': df_acc},
+        {'wealth_dfs': {'total_return': df_tr, 'basic': df_po, 'accumulated': df_acc},
          'decomposition': <output of decompose_wealth_components>}
     """
+    # real_returns selects both the backtest paths and the attribution basis.
     # require exact strategy keys: 'total_return', 'basic', 'accumulated'
     required = ('total_return', 'basic', 'accumulated')
     if not all(k in strategies for k in required):
@@ -138,26 +139,34 @@ def run_decomposition_from_backtests(
         nominal.name = f"{key}_Wealth"
         wealth_series[key] = {'nominal': nominal, 'real': real}
 
-    # create single-column DataFrames from the nominal series with a consistent column name
-    df_tr = pd.DataFrame(wealth_series['total_return']['nominal']).rename(columns={wealth_series['total_return']['nominal'].name: 'Nominal Wealth ($)'})
-    df_po = pd.DataFrame(wealth_series['basic']['nominal']).rename(columns={wealth_series['basic']['nominal'].name: 'Nominal Wealth ($)'})
-    df_acc = pd.DataFrame(wealth_series['accumulated']['nominal']).rename(columns={wealth_series['accumulated']['nominal'].name: 'Nominal Wealth ($)'})
+    basis = "real" if real_returns else "nominal"
+    column = "Real Wealth ($)" if real_returns else "Nominal Wealth ($)"
+    frames = {}
+    for key, paths in wealth_series.items():
+        if paths[basis] is None:
+            raise ValueError(f"Missing {basis} wealth for {key}")
+        frames[key] = paths[basis].to_frame(column)
 
-    # call the decomposition routine (operates on nominal wealth column)
-    decomp = decompose_wealth_components(df_tr, df_po, df_acc, column='Nominal Wealth ($)')
+    opening = initial_wealth
+    if real_returns:
+        # Express opening capital in the same dollars as the selected wealth paths.
+        cpi = cpi_series if cpi_series is not None else rets["CPI"]
+        dates = frames["total_return"].index
+        first = dates[0]
+        previous = first - pd.offsets.MonthEnd()
+        if rets.attrs.get("valuation_date") != first and previous in cpi.index:
+            first = previous
+        base = kwargs.get("real_base", "start")
+        base_date = first if base == "start" else dates[-1] if base == "end" else pd.Timestamp(base)
+        opening *= float(cpi.loc[base_date]) / float(cpi.loc[first])
 
-    # decomp is already a dictionary with keys 'scalars', 'percent_df', 'components_df', 'checks'
+    decomp = decompose_wealth_components(
+        *(frames[key] for key in required), column=column, initial_wealth=opening
+    )
     return {
-        'wealth_dfs': {
-            'total_return': df_tr,
-            'basic': df_po,
-            'accumulated': df_acc,
-        },
-        'decomposition': decomp,
-        # also return raw nominal/real series in case the caller needs them
-        'raw_series': wealth_series,
+        "wealth_dfs": frames, "decomposition": decomp, "raw_series": wealth_series,
+        "basis": basis, "base_date": base_date if real_returns else None,
     }
-
 
 
 def multi_start_backtest(
