@@ -101,7 +101,7 @@ def get_year_fraction(start: datetime, end: datetime, convention: str = "actual/
     - "actual/365": Actual days divided by 365
     - "actual/365.25": Actual days divided by 365.25 (accounts for leap years)
     - "actual/360": Actual days divided by 360
-    - "30/360": U.S. 30/360 day count convention
+    - "30/360": Simplified capped-day 30/360 day count convention
     """
     days = (end - start).days
 
@@ -112,13 +112,13 @@ def get_year_fraction(start: datetime, end: datetime, convention: str = "actual/
     elif convention == "actual/360":
         return days / 360
     elif convention == "30/360":
-        # U.S. 30/360 day count convention
+        # Simplified capped-day 30/360 day count convention
         d1, d2 = start.day, end.day
         m1, m2 = start.month, end.month
         y1, y2 = start.year, end.year
 
         d1 = min(d1, 30)
-        d2 = 30 if d1 == 30 else min(d2, 30)
+        d2 = min(d2, 30)
 
         days_360 = 360 * (y2 - y1) + 30 * (m2 - m1) + (d2 - d1)
         return days_360 / 360
@@ -164,7 +164,13 @@ def cir(n_years = 10, n_scenarios=1, a=0.05, b=0.03, sigma=0.05, steps_per_year=
     b and r_0 are assumed to be the annualized rates, not the short rate
     and the returned values are the annualized rates as well
     """
-    if r_0 is None: r_0 = b 
+    if r_0 is None:
+        r_0 = b
+    if (not np.isfinite([a, b, sigma, r_0, n_years, steps_per_year]).all()
+            or min(b, r_0, a) < 0 or min(sigma, n_years, steps_per_year, n_scenarios) <= 0
+            or not float(n_years * steps_per_year).is_integer()):
+        raise ValueError("Use nonnegative CIR rates and speed, positive volatility and a whole number of steps")
+    b = ann_to_inst(b)
     r_0 = ann_to_inst(r_0)
     dt = 1/steps_per_year
     num_steps = int(n_years*steps_per_year) + 1 # because n_years might be a float
@@ -210,17 +216,25 @@ def bootstrap_spot_curve(par_yields, compounding="semiannual"):
         pd.Series: Spot rates indexed by maturity in years
     """
     freq_map = {"annual": 1, "semiannual": 2, "quarterly": 4, "continuous": 1}
-    freq = freq_map.get(compounding, 2)
+    if compounding not in freq_map or not len(par_yields):
+        raise ValueError("Expected a supported compounding convention and nonempty yields")
+    freq = freq_map[compounding]
 
     # Convert par yields from % to decimal and parse tenors to year floats
     raw_yields = {tenor_to_years(k): v / 100 for k, v in par_yields.items()}
-    raw_series = pd.Series(raw_yields)
+    raw_series = pd.Series(raw_yields).sort_index()
+    if (len(raw_series) != len(par_yields) or raw_series.index.min() <= 0
+            or not np.isfinite(raw_series).all() or (raw_series <= -freq).any()):
+        raise ValueError("Expected unique positive maturities and finite, admissible yields")
 
     # Build full maturity timeline based on max tenor
     max_T = max(raw_series.index)
     step = 1 / freq
-    full_index = np.arange(step, max_T + step, step).round(6)  # avoid float precision error
-    full_yields = raw_series.reindex(full_index).interpolate() # linear interpolation 
+    if step not in raw_series.index or not (max_T * freq).is_integer():
+        raise ValueError("Supply the first coupon tenor and end on a coupon date")
+    full_index = np.arange(step, max_T + step, step)
+    full_yields = raw_series.reindex(raw_series.index.union(full_index)).interpolate(
+        method="index").loc[full_index]
 
     spot_rates = {}
 
@@ -240,6 +254,8 @@ def bootstrap_spot_curve(par_yields, compounding="semiannual"):
                 df_i = spot_to_discount_factor(r_i, t, compounding)
                 coupon_sum += C * df_i
             D_T = (100 - coupon_sum) / (100 + C) # What is D_T?
+            if not np.isfinite(D_T) or D_T <= 0:
+                raise ValueError("Nonpositive or invalid implied discount factor")
             r_T = discount_factor_to_spot(D_T, T, compounding)
             spot_rates[T] = r_T
 
@@ -250,18 +266,39 @@ def bootstrap_spot_curve(par_yields, compounding="semiannual"):
 # --- Bond Tools ---
 
 # For a generic bond: 
+def _coupon_schedule(bond):
+    """Regular coupons, including the issue date as the first accrual boundary."""
+    m = bond.coupon_freq
+    if (not isinstance(m, (int, np.integer)) or m <= 0 or 12 % m
+            or len(bond.coupon_days) != m
+            or not bond.issue_date <= bond.settlement_date < bond.maturity_date
+            or not np.isfinite([bond.notional, bond.coupon_rate]).all()
+            or bond.notional <= 0 or bond.coupon_rate < 0):
+        raise ValueError("Invalid regular bond terms or settlement")
+    dates = sorted(pd.Timestamp(f"2000-{day}") for day in bond.coupon_days)
+    months = [date.month for date in dates]
+    if any(b - a != 12 // m for a, b in zip(months, months[1:])):
+        raise ValueError("Coupon months must be regularly spaced")
+    month_end = all(d.is_month_end or (d.month, d.day) == (2, 28) for d in dates)
+    if not month_end and len({d.day for d in dates}) != 1:
+        raise ValueError("Expected a common coupon day or month ends")
+    schedule = []
+    for year in range(bond.issue_date.year, bond.maturity_date.year + 1):
+        for date in dates:
+            payment = pd.Timestamp(year=year, month=date.month, day=1)
+            payment = payment.replace(day=payment.days_in_month if month_end else date.day)
+            if bond.issue_date <= payment <= bond.maturity_date:
+                schedule.append(payment)
+    if not schedule or schedule[0] != bond.issue_date or schedule[-1] != bond.maturity_date:
+        raise ValueError("Issue and maturity must align with the regular coupon schedule")
+    return pd.DatetimeIndex(schedule)
+
+
 def generate_coupon_dates(bond: BondInput):
-    """
-    Generates coupon payment dates for a bond based on its settlement date, maturity date, and coupon schedule.
-    Returns a Series of coupon dates.
-    """
-    coupon_dates = []
-    for year in range(bond.settlement_date.year, bond.maturity_date.year + 1):
-        for mmdd in bond.coupon_days:
-            coupon_date = pd.to_datetime(f"{year}-{mmdd}")
-            if bond.settlement_date < coupon_date <= bond.maturity_date:
-                coupon_dates.append(coupon_date)
-    return pd.to_datetime(coupon_dates)
+    """Return only coupons owned after settlement."""
+    dates = _coupon_schedule(bond)
+    return dates[dates > bond.settlement_date]
+
 
 def generate_cash_flows(bond: BondInput):
     coupon_dates = generate_coupon_dates(bond)
@@ -309,7 +346,7 @@ def bond_price(maturity, principal=100, coupon_rate=0.03, coupons_per_year=12, d
 #bond_price_from_curve()
 def price_bond_from_spot_curve(cash_flows, valuation_date, spot_curve, compounding="semiannual", convention="actual/365.25"):
     """
-    Computes present value of a bond using interpolated spot rates from a given curve.
+    Computes dirty present value using interpolated spot rates from a given curve.
 
     Parameters:
         cash_flows (pd.Series): index = cash flow dates (datetime), values = cash amounts
@@ -320,6 +357,11 @@ def price_bond_from_spot_curve(cash_flows, valuation_date, spot_curve, compoundi
     Returns:
         float: present value of bond
     """
+    if (spot_curve.empty or not spot_curve.index.is_monotonic_increasing
+            or not spot_curve.index.is_unique or not np.isfinite(spot_curve.index).all()
+            or spot_curve.index.min() <= 0 or not np.isfinite(spot_curve).all()
+            or not np.isfinite(cash_flows).all()):
+        raise ValueError("Expected finite flows and a strictly increasing positive tenor grid")
     pv = 0.0
     for date, amount in cash_flows.items():
         #T = (date - valuation_date).days / 365.25 # Adjust for leap years
@@ -327,10 +369,14 @@ def price_bond_from_spot_curve(cash_flows, valuation_date, spot_curve, compoundi
         if T <= 0:
             continue  # skip already-passed flows
 
-        # Interpolate spot rate
+        # Hold the first rate flat for short stubs only.
+        if T > spot_curve.index[-1] and not math.isclose(T, spot_curve.index[-1]):
+            raise ValueError("Cash flow beyond the end of the spot curve")
         r = np.interp(T, spot_curve.index, spot_curve.values)
 
         # Compute discount factor
+        if r <= -{"annual": 1, "semiannual": 2, "quarterly": 4}.get(compounding, np.inf):
+            raise ValueError("Invalid periodic spot rate")
         df = spot_to_discount_factor(r, T, compounding)
 
         # Discount cash flow
@@ -343,18 +389,17 @@ def compute_accrued_interest(bond: BondInput, convention="actual/365.25") -> flo
     """
     Computes accrued interest as of the settlement date using specified day count convention.
     """
-    coupon_dates = generate_coupon_dates(bond)
-    first_coupon = min(coupon_dates)
+    return _accrued_at(bond, bond.settlement_date, convention)
 
-    if bond.settlement_date < first_coupon:
-        last_coupon = bond.issue_date
-    else:
-        last_coupon = max([d for d in coupon_dates if d <= bond.settlement_date])
 
-    accrual_fraction = get_year_fraction(last_coupon, bond.settlement_date, convention)
-    accrued_interest = bond.coupon_rate * bond.notional * accrual_fraction
-
-    return accrued_interest
+def _accrued_at(bond, date, convention):
+    dates = _coupon_schedule(bond)
+    i = dates.searchsorted(date, side="right")
+    if date == dates[i - 1]:
+        return 0.0
+    elapsed = get_year_fraction(dates[i - 1], date, convention)
+    period = get_year_fraction(dates[i - 1], dates[i], convention)
+    return bond.coupon_rate * bond.notional / bond.coupon_freq * elapsed / period
 
 
 def compute_ytm(price_dirty, cash_flows, valuation_date, freq=2, guess=0.05, convention="actual/365.25"):
@@ -364,6 +409,10 @@ def compute_ytm(price_dirty, cash_flows, valuation_date, freq=2, guess=0.05, con
     def year_frac(start, end):
         return get_year_fraction(start, end, convention)
 
+    if (not np.isfinite(price_dirty) or price_dirty <= 0 or freq <= 0
+            or not (cash_flows.index > valuation_date).any() or not np.isfinite(cash_flows).all()):
+        raise ValueError("Invalid dirty price, frequency or future cash flows")
+
     def npv(y):
         return sum([
             cf / (1 + y / freq)**(year_frac(valuation_date, dt) * freq)
@@ -371,7 +420,10 @@ def compute_ytm(price_dirty, cash_flows, valuation_date, freq=2, guess=0.05, con
             if dt > valuation_date
         ]) - price_dirty
 
-    return newton(npv, guess)
+    y = newton(npv, guess)
+    if not np.isfinite(y) or y <= -freq or abs(npv(y)) > 1e-8 * price_dirty:
+        raise ValueError("YTM does not reproduce the dirty price")
+    return y
 
 
 
@@ -403,20 +455,23 @@ def macaulay_duration(flows, discount_rate):
     """
     Computes the Macaulay Duration of a sequence of cash flows, given a per-period discount rate (e.g., 3% is 6% for semiannual).
     """
-    discounted_flows = discount(flows.index, discount_rate)*pd.DataFrame(flows)
+    discounted_flows = pd.DataFrame(flows).mul(discount(flows.index, discount_rate).iloc[:, 0], axis=0)
     weights = discounted_flows/discounted_flows.sum()
     return np.average(flows.index, weights=weights.iloc[:,0])
 
 
 def modified_duration(macaulay_duration, discount_rate, coupons_per_year):
     """
-    Computes the Modified Duration from the Macaulay Duration.
+    Computes modified duration in periods. Divide by coupons_per_year for annual yield changes.
     
     Parameters:
     - macaulay_duration: duration in periods
     - discount_rate: annual yield (e.g., 0.07 for 7%)
     - coupons_per_year: number of coupon payments per year (e.g., 2)
     """
+    # Result in periods. Divide by coupons_per_year for annual yield shocks.
+    if coupons_per_year <= 0 or discount_rate <= -coupons_per_year:
+        raise ValueError("Invalid frequency or yield")
     per_period_rate = discount_rate / coupons_per_year
     return macaulay_duration / (1 + per_period_rate)
 
@@ -431,7 +486,7 @@ def price_change_approx(duration, convexity, delta_y):
     - delta_y: Yield change (as decimal, e.g., 0.01 for 1%)
 
     Returns:
-    - Estimated percentage price change (in %)
+    - Fractional price change, using the same yield units for both sensitivities and the shock
     """
     return -duration * delta_y + 0.5 * convexity * delta_y ** 2
 
@@ -440,12 +495,14 @@ def price_change_approx(duration, convexity, delta_y):
 
 def match_durations(cf_t, cf_s, cf_l, discount_rate):
     """
-    Returns the weight W in cf_s that, along with (1-W) in cf_l will have an effective
+    Returns the weight W in cf_s that, along with (1-W) in cf_l will have a Macaulay
     duration that matches cf_t
     """
     d_t = macaulay_duration(cf_t, discount_rate)
     d_s = macaulay_duration(cf_s, discount_rate)
     d_l = macaulay_duration(cf_l, discount_rate)
+    if math.isclose(d_l, d_s):
+        raise ValueError("Matching requires distinct durations")
     return (d_l - d_t)/(d_l - d_s)
 
 def bond_total_return(monthly_prices, principal, coupon_rate, coupons_per_year):
@@ -454,9 +511,11 @@ def bond_total_return(monthly_prices, principal, coupon_rate, coupons_per_year):
     Assumes that dividends (coupons) are paid out at the end of the period (e.g. end of 3 months for quarterly div)
     and that dividends are reinvested in the bond
     """
-    coupons = pd.DataFrame(data = 0, index=monthly_prices.index, columns=monthly_prices.columns)
-    t_max = monthly_prices.index.max()
-    pay_date = np.linspace(12/coupons_per_year, t_max, int(coupons_per_year*t_max/12), dtype=int)
+    if (coupons_per_year <= 0 or 12 % coupons_per_year
+            or not monthly_prices.index.equals(pd.RangeIndex(len(monthly_prices)))):
+        raise ValueError("Expected consecutive month numbers from zero and a frequency dividing 12")
+    coupons = pd.DataFrame(0.0, index=monthly_prices.index, columns=monthly_prices.columns)
+    pay_date = np.arange(int(12 / coupons_per_year), len(monthly_prices), int(12 / coupons_per_year))
     coupons.iloc[pay_date] = principal*coupon_rate/coupons_per_year
     total_returns = (monthly_prices + coupons)/monthly_prices.shift()-1
     return total_returns.dropna()
@@ -475,10 +534,9 @@ def calculate_holding_return(
     Parameters:
         bond (BondInput): Bond object with metadata
         flows (pd.Series): Future cash flows (datetime index)
-        dirty_price (float): Purchase price (clean + accrued)
         reinvest_coupons (bool): Whether coupons are reinvested
         reinvest_rate (float or None): Annual reinvestment rate. If None, defaults to bond's coupon rate.
-        convention (str): Day count basis (only 'actual/365.25' supported for now)
+        convention (str): Day count basis
 
     Returns:
         dict: PnL breakdown and return metrics
@@ -492,6 +550,10 @@ def calculate_holding_return(
     # Use bond coupon rate as default reinvestment rate
     reinvest_rate = reinvest_rate if reinvest_rate is not None else bond.coupon_rate
     m = bond.coupon_freq
+    if (bond.price_clean is None or not np.isfinite(bond.price_clean) or bond.price_clean <= 0
+            or not flows.index.equals(generate_coupon_dates(bond)) or not np.isfinite(flows).all()
+            or (reinvest_coupons and (not np.isfinite(reinvest_rate) or reinvest_rate <= -m))):
+        raise ValueError("Check purchase price, future coupon schedule and reinvestment rate")
     i = reinvest_rate / m
 
     # Track return components
@@ -535,6 +597,8 @@ def calculate_holding_return(
 
     total_cash = final_principal + reinvestment_value
     T = year_frac(bond.settlement_date, final_cf_date)
+    if T <= 0:
+        raise ValueError("Holding period must be positive under the chosen day count")
     annualized_return = (total_cash / dirty_price)**(1 / T) - 1
 
 
@@ -578,12 +642,11 @@ def calculate_partial_holding_return(
     convention="actual/365.25"
 ):
     """
-    Computes holding period return when bond is sold before maturity.
+    Computes holding period return for a sale. At maturity redemption replaces the sale quote.
 
     Parameters:
         bond (BondInput): Bond metadata object
         flows (pd.Series): Cash flows (datetime index)
-        dirty_price (float): Purchase price (clean + accrued)
         sale_date (datetime): Exit date
         sale_clean_price (float): Exit clean price
         reinvest_coupons (bool): Whether to reinvest received coupons
@@ -598,9 +661,20 @@ def calculate_partial_holding_return(
 
     reinvest_rate = reinvest_rate if reinvest_rate is not None else bond.coupon_rate
     m = bond.coupon_freq
+    if (bond.price_clean is None or not np.isfinite(bond.price_clean) or bond.price_clean <= 0
+            or not flows.index.equals(generate_coupon_dates(bond)) or not np.isfinite(flows).all()
+            or (reinvest_coupons and (not np.isfinite(reinvest_rate) or reinvest_rate <= -m))):
+        raise ValueError("Check purchase price, future coupon schedule and reinvestment rate")
     i = reinvest_rate / m
 
-    # Filter flows strictly between settlement and sale date
+    sale_date = pd.Timestamp(sale_date)
+    if not bond.settlement_date < sale_date <= bond.maturity_date:
+        raise ValueError("Exit must be after settlement and no later than maturity")
+    if sale_date == bond.maturity_date:
+        return calculate_holding_return(bond, flows, reinvest_coupons, reinvest_rate, convention)
+    if not np.isfinite(sale_clean_price) or sale_clean_price <= 0:
+        raise ValueError("Expected a positive sale price")
+    # Include the coupon on the sale date
     received_flows = flows[(flows.index > bond.settlement_date) & (flows.index <= sale_date)]
 
     reinvestment_value = 0.0
@@ -608,8 +682,7 @@ def calculate_partial_holding_return(
     total_coupon = 0.0
 
     for dt, amt in received_flows.items():
-        t_remaining = year_frac(dt, sale_date)
-        n = int(round(t_remaining * m))
+        n = year_frac(dt, sale_date) * m
         if reinvest_coupons:
             fv = amt * ((1 + i) ** n)
             reinvestment_value += fv
@@ -620,14 +693,13 @@ def calculate_partial_holding_return(
 
     # Sale proceeds (clean + accrued)
     sale_clean = sale_clean_price * bond.notional / 100
-    last_cf_before_sale = flows[flows.index <= sale_date].index.max()
-    accrued_days = (sale_date - last_cf_before_sale).days
-    days_in_period = 365.25 / m
-    accrued_interest_sale = bond.notional * bond.coupon_rate / m * accrued_days / days_in_period
+    accrued_interest_sale = _accrued_at(bond, sale_date, convention)
     dirty_sale_price = sale_clean + accrued_interest_sale
 
     total_cash = dirty_sale_price + (reinvestment_value if reinvest_coupons else total_coupon)
     T = year_frac(bond.settlement_date, sale_date)
+    if T <= 0:
+        raise ValueError("Holding period must be positive under the chosen day count")
 
     # Purchase price components
     clean_price_paid = bond.price_clean * bond.notional / 100

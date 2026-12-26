@@ -38,7 +38,7 @@ class BondInput:
         self.notional = notional
         self.coupon_freq = coupon_freq
         self.day_count = day_count
-        self.coupon_days = coupon_days or ["05-15", "11-15"]
+        self.coupon_days = ["05-15", "11-15"] if coupon_days is None else coupon_days
 
     def display_bond(self, accrued_interest=None, dirty_price=None, results=None):
         """
@@ -65,5 +65,5 @@ class BondInput:
         if results:
             print(f"\nTotal Cash at Maturity: ${results['Total Cash']:,.2f}")
             print(f"PnL (H2M):              ${results['PnL']:,.2f}")
-            print(f"Annualized Return:      {results['Annualized Return'] * 100:.2f}%")
+            print(f"Annualized Return:      {results['Annualized Return (%/year)']:.2f}%")
         

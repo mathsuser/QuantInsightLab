@@ -17,7 +17,7 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 ## Fixed income
 
-**Q05 · How do cash flows and yields determine the value of a bond?** Read the [fixed-income notes](../../modules/fixed_income/README.md), [bond inputs](../../src/fixed_income/structs.py) and [calculations](../../src/fixed_income/math.py) alongside the [worked examples](../../notebooks/fixed_income/bond_math_tester.ipynb). Pricing and interest rate sensitivity can be studied independently of the portfolio workflows. The notebook still refers to earlier module names, including `bond_math` and `bond_structs`.
+**Q05 · How do cash flows and yields determine the value of a bond?** Read the [fixed-income notes](../../modules/fixed_income/README.md), [bond inputs](../../src/fixed_income/structs.py) and [calculations](../../src/fixed_income/math.py) alongside the [worked examples](../../notebooks/fixed_income/bond_math_tester.ipynb). Pricing and interest rate sensitivity can be studied independently of the portfolio workflows. See the [pricing conventions and sensitivity examples](../fixed_income.md). All 23 code cells ran offline and the saved text outputs matched. All 31 [Q05 tests](../../tests/test_q05_fixed_income.py) passed.
 
 ## From inputs to portfolio weights
 

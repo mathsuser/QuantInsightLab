@@ -8,7 +8,7 @@ Suppose I had invested a given amount in the S&P 500. How much would I have toda
 
 These are three different questions. In QuantInsightLab, I explored them as I was learning about returns, portfolio construction and the estimation of risk. The [research map](docs/research/research_index.md) follows each question from the notes to the implementation and the examples.
 
-The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03 and Q02 have since completed offline verification. The other studies remain open for individual review.
+The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03, Q02 and Q05 have since completed offline verification. The other studies remain open for individual review.
 
 ### Q04 · How do we get from prices to returns?
 
@@ -25,6 +25,10 @@ I buy ten shares and receive $20 in dividends. If I keep the money in cash, how 
 ### Q02 · Where did the increase in wealth come from?
 
 If I received $20 in dividends, why did I end up with $22 more than the value of my original shares? Follow the [worked calculations](docs/wealth_attribution_and_return_decomposition.md) from the purchase of ten shares to the final wealth in nominal and real terms. Then consider what happens if the share price falls after reinvestment.
+
+### Q05 · What do I pay for a bond between two coupon dates?
+
+Follow the [Treasury example](notebooks/fixed_income/bond_math_tester.ipynb) from the purchase of the bond to its sale or redemption. Then use the [worked examples on duration and convexity](docs/fixed_income.md) to see how much the price changes when the yield increases.
 
 ### Running the examples
 
@@ -52,6 +56,8 @@ The original project includes the research notes, code, notebooks and historical
 **Phase 2 · AI-assisted corrections and AI-generated regression tests.** I developed the historical wealth studies, the two backtesting engines and the original educational examples. AI assistance covered corrections to the calculations, alignment, summaries and notebook inputs, updates to existing tests, the [new regression suite](tests/strategy/buy_and_hold/test_phase2_regressions.py), offline verification and the labeled Phase 2 notes.
 
 **Phase 3 · AI-assisted corrections and AI-generated material.** I developed the original three-strategy comparison, decomposition functions, dividend analytics and notebook investigation. AI assistance covered the corrections, notebook and plotting updates, offline verification and research map. The [methodology guide](docs/wealth_attribution_and_return_decomposition.md), [attribution tests](tests/test_q02_attribution.py) and [dividend metric tests](tests/test_q02_dividend_metrics.py) were AI-generated.
+
+**Phase 4 · AI contributions.** I developed the original bond mathematics, risk measures, simulation and notebook examples. AI assistance covered calculation and notebook corrections, verification and reading links. The [fixed-income guide](docs/fixed_income.md) and [Q05 regression suite](tests/test_q05_fixed_income.py) were AI-generated.
 
 ---
 
