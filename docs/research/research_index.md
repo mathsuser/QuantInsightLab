@@ -25,7 +25,7 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 **Q07 · How can we allocate without specifying expected returns?** Compare the objectives in [Robust MVO, Part 1](../../notebooks/portfolio/MVO_Robust_Part_1.ipynb) with the [optimizer](../../src/estimators/AgnosticOptimizer.py). The [worked comparison](../agnostic_portfolios.md) explains which rules need market betas and how risk contributions change after purchase.
 
-**Q08 · How sensitive are the results to the covariance estimator?** Continue with [Part 2](../../notebooks/portfolio/MVO_Robust_Part_2.ipynb), the [covariance experiment](../../notebooks/portfolio/covariance_estimator.ipynb) and [estimators](../../src/estimators/CovarianceEstimator.py). Distinguish comparing matrices from comparing the Q06 or Q07 portfolios built with them. The covariance notebook contains a directory deletion operation. Inspect its target before execution.
+**Q08 · How sensitive are the results to the covariance estimator?** Continue with [Part 2](../../notebooks/portfolio/MVO_Robust_Part_2.ipynb), the [covariance experiment](../../notebooks/portfolio/covariance_estimator.ipynb) and [estimators](../../src/estimators/CovarianceEstimator.py). Distinguish comparing matrices from comparing the Q06 or Q07 portfolios built with them. The [worked guide](../covariance_estimation.md) explains the rank limitation. Acquisition, recalibration and directory cleanup examples are preserved as non-executing Markdown.
 
 **Q09 · How much of an asset’s return can factors explain?** Compare the [energy stocks example](../../notebooks/equities/fama_french_energy_stocks.ipynb) and [factor return example](../../notebooks/portfolio/returns_factor_estimator.ipynb) with the [regression models](../../src/estimators/returns_estimators/Regression_models.py). Check the alignment of asset and factor returns from Q04. The energy example refers to an earlier `estimators.equities.factor_estimators` module.
 
@@ -36,6 +36,12 @@ The Q numbers identify research questions. They do not imply that a study has be
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q08 offline verification
+
+All [20 Q08 tests](../../tests/estimators/test_q08_covariance.py) passed in a clean Python 3.13.16 environment. The [repository-wide run](#offline-test-selection) recorded 357 passes, 16 exclusions and three known Q11 failures. Both notebooks reproduced their saved numerical results offline.
+
+Run each notebook in order with the project kernel and the stored files under `data/mvo_data/`. Part 2 uses the SP100 monthly and daily snapshots dated 20251106 (16 code cells). The XLK experiment uses the monthly and daily snapshots dated 20251029 and `XLK_hyperparams_2000-01-31_2004-12-31.json` (45 code cells).
 
 ## Q07 offline verification
 

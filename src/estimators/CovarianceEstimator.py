@@ -101,11 +101,9 @@ def run_asset_regression(
         else:
             model.fit_with_stats(X, y)    
 
-    loadings_df = model.get_factor_loadings(
-        factor_names=factor_names,
-        asset_name=asset,
-        as_dataframe=True
-    )
+    # The display DataFrame rounds coefficients. Keep only the unrounded slopes.
+    slopes = model.get_factor_loadings(factor_names=factor_names, as_dataframe=False)
+    loadings_df = pd.DataFrame([slopes[-len(factor_names):]], index=[asset], columns=factor_names)
     residuals = model.get_residuals()
     residual_std = residuals.std()
     sse = (residuals ** 2).sum()
@@ -116,6 +114,25 @@ def run_asset_regression(
         "sse": sse
     }
     return results
+
+def _covariance_array(matrix, assets=None):
+    """Validate without changing the rank of positive semidefinite matrices."""
+    if isinstance(matrix, pd.DataFrame):
+        assets = matrix.index if assets is None else assets
+        if (not matrix.index.is_unique or not matrix.columns.is_unique
+                or set(matrix.index) != set(assets) or set(matrix.columns) != set(assets)):
+            raise ValueError("Covariance asset labels must match")
+        matrix = matrix.loc[assets, assets]
+    a = np.asarray(matrix, dtype=float)
+    if (a.ndim != 2 or not len(a) or a.shape[0] != a.shape[1] or not np.isfinite(a).all()
+            or (assets is not None and len(a) != len(assets))):
+        raise ValueError("Expected a finite square covariance of matching size")
+    tol = np.finfo(float).eps * len(a) * np.linalg.norm(a, np.inf)
+    if (not np.allclose(a, a.T, rtol=0, atol=tol) or np.linalg.eigvalsh(a)[0] < -tol
+            or (a.diagonal() < 0).any()):
+        raise ValueError("Expected symmetric positive semidefinite covariance")
+    return a
+
 
 class CovarianceEstimator:
     """
@@ -133,8 +150,26 @@ class CovarianceEstimator:
         Parameters:
         - returns: (T, N) numpy array or pandas DataFrame of asset returns
         """
-        self.returns = returns
-        self.T, self.N = returns.shape
+        self.dates = self.assets = None
+        if isinstance(returns, pd.DataFrame):
+            self.dates, self.assets = returns.index, returns.columns
+            if not self.dates.is_unique or not self.assets.is_unique:
+                raise ValueError("Expected unique observation and asset labels")
+            if isinstance(self.dates, pd.DatetimeIndex) and not self.dates.is_monotonic_increasing:
+                raise ValueError("Returns must be chronological")
+        self.returns = np.asarray(returns, dtype=float)
+        self.T, self.N = self.returns.shape
+        if self.T < 2 or not self.N or not np.isfinite(self.returns).all():
+            raise ValueError("Need at least two complete return observations")
+
+    def _aligned_factors(self, factors):
+        if not factors.index.is_unique or not factors.columns.is_unique or not len(factors.columns):
+            raise ValueError("Expected unique factor labels and dates")
+        if self.dates is not None:
+            factors = factors.reindex(self.dates)
+        if len(factors) != self.T or not np.isfinite(factors.values).all():
+            raise ValueError("Missing or invalid factor observations")
+        return factors
 
     def sample_covariance(self):
         """
@@ -154,6 +189,7 @@ class CovarianceEstimator:
         Parameters:
         - factor_returns: (T, K) pandas DataFrame of factor returns (e.g. MKT-RF, SMB, etc.)
         """
+        factor_returns = self._aligned_factors(factor_returns)
         if model_type not in ['OLS', 'Ridge_CV', 'LASSO_CV', 'ElasticNet_CV']:
             print(f"Warning: model_type {model_type} not recognized. Defaulting to OLS.")
             model_type = 'OLS'
@@ -193,7 +229,7 @@ class CovarianceEstimator:
 
         self.factor_loadings = np.array(loadings_list)
         self.specific_var = np.array(specific_vars)
-        self.factor_cov = np.cov(factor_returns_aligned[factor_names].T)
+        self.factor_cov = np.atleast_2d(np.cov(factor_returns_aligned[factor_names].T))
     
 
     def fit_factor_model(self, factor_returns, model='5F'):
@@ -217,7 +253,7 @@ class CovarianceEstimator:
             raise ValueError("model must be 'CAPM', '3F', or '5F'")
 
         # 2. Align inputs : not consistent with APT 
-        factors = factor_returns[factor_cols]
+        factors = self._aligned_factors(factor_returns[factor_cols])
         X = sm.add_constant(factors)  # add intercept
         Y = pd.DataFrame(self.returns, index=factors.index).dropna()
         X = X.loc[Y.index]  # align factor returns to asset returns
@@ -236,7 +272,7 @@ class CovarianceEstimator:
         # 4. Store for later reuse
         self.factor_loadings = np.array(B)                  # shape (N, K)
         self.specific_var = np.array(residual_vars)         # shape (N,)
-        self.factor_cov = np.cov(factors.T)                 # shape (K, K)
+        self.factor_cov = np.atleast_2d(np.cov(factors.T))                 # shape (K, K)
 
 
     def factor_model_covariance(self, factor_loadings=None, factor_cov=None, specific_var=None):
@@ -266,7 +302,7 @@ class CovarianceEstimator:
         loadings = pca.components_.T  # (N, K)
 
         # Compute factor covariance (diagonal since PCA uncorrelated factors)
-        factor_cov = np.diag(np.var(factors, axis=0))
+        factor_cov = np.diag(np.var(factors, axis=0, ddof=1))
 
         # Specific variances
         common_variance = loadings @ factor_cov @ loadings.T
@@ -305,6 +341,10 @@ class CovarianceEstimator:
             std_devs = np.sqrt(variances)
 
             # Compute all pairwise correlations
+            if self.N == 1:
+                return Sigma_sample
+            if (std_devs == 0).any():
+                raise ValueError("Constant correlation requires positive asset variances")
             corr_matrix = np.corrcoef(self.returns, rowvar=False)
             mask = ~np.eye(self.N, dtype=bool)
             avg_corr = np.sum(corr_matrix[mask]) / (self.N * (self.N - 1))
@@ -341,6 +381,11 @@ class CovarianceEstimator:
         - Sigma: shrunk covariance matrix
         """
         Sigma_sample = self.sample_covariance()
+        if not 0 <= shrink_intensity <= 1:
+            raise ValueError("Shrinkage intensity must lie in [0, 1]")
+        shrink_target = _covariance_array(shrink_target, self.assets)
+        if shrink_target.shape != Sigma_sample.shape:
+            raise ValueError("Shrinkage target dimensions differ")
         Sigma_shrunk = shrink_intensity * shrink_target + (1 - shrink_intensity) * Sigma_sample
         return Sigma_shrunk
     

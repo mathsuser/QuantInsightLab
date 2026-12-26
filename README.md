@@ -8,7 +8,7 @@ Suppose I had invested a given amount in the S&P 500. How much would I have toda
 
 These are three different questions. In QuantInsightLab, I explored them as I was learning about returns, portfolio construction and the estimation of risk. The [research map](docs/research/research_index.md) follows each question from the notes to the implementation and the examples.
 
-The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03, Q02, Q05, Q06 and Q07 have since completed offline verification. The other studies remain open for individual review.
+The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03, Q02, Q05, Q06, Q07 and Q08 have since completed offline verification. The other studies remain open for individual review.
 
 ### Q04 · How do we get from prices to returns?
 
@@ -37,6 +37,10 @@ Use the [mean-variance walkthrough](notebooks/portfolio/MVO_walkthrough.ipynb) t
 ### Q07 · If I split my money equally, do I split the risk equally?
 
 Start with [two stocks and $100](docs/agnostic_portfolios.md). Then compare five allocations in the [S&P 100 study](notebooks/portfolio/MVO_Robust_Part_1.ipynb). What changes when I assume the same expected return, the same Sharpe ratio or the same Treynor ratio for every stock?
+
+### Q08 · How can I judge a covariance estimate if I cannot observe the true covariance?
+
+The [worked example](docs/covariance_estimation.md) starts with two stocks and two trading days. I then compare estimates against realised covariance and examine the volatility of the portfolios they produce.
 
 ### Running the examples
 
@@ -70,6 +74,8 @@ The original project includes the research notes, code, notebooks and historical
 **Phase 5 · AI contributions.** I developed the mean-variance notes, both optimisation engines and the ETF study. AI assistance covered solver checks, numerical precision, backtest and scenario corrections, notebook updates, verification and documentation links. The [Q06 methodology guide](docs/mean_variance.md) and [Q06 regression tests](tests/test_q06_portfolio.py) were AI-generated.
 
 **Phase 6 · AI contributions.** I developed the agnostic priors, the AgnosticOptimizer class, the original four tests and the historical study. AI assistance covered numerical safeguards, constraints, beta alignment, notebook updates, verification and documentation links. The [Q07 worked guide](docs/agnostic_portfolios.md) and [33 additional regression cases](tests/estimators/test_q07_regressions.py) were AI-generated.
+
+**Phase 7 · AI contributions.** I developed the original covariance estimators, realised covariance convention and notebook experiments. AI assistance covered numerical corrections, date alignment, notebook updates, verification and reading links. The [Q08 methodology guide](docs/covariance_estimation.md) and [regression suite](tests/estimators/test_q08_covariance.py) were AI-generated.
 
 ---
 

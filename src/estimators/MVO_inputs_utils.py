@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from src.estimators.CovarianceEstimator import CovarianceEstimator
+from src.estimators.CovarianceEstimator import CovarianceEstimator, _covariance_array
 
 # Utility: Calculate realised monthly covariance matrices from daily returns
 def calculate_realised_covariance(test_params_rets, full_history_rets_d):
@@ -12,18 +12,21 @@ def calculate_realised_covariance(test_params_rets, full_history_rets_d):
     Returns:
         dict: {month_start: covariance matrix DataFrame}
     """
+    months = test_params_rets.index.to_period("M")
+    daily = full_history_rets_d
+    if (months.empty or months.hasnans or not months.is_unique or not months.is_monotonic_increasing
+            or not test_params_rets.columns.is_unique or not daily.columns.is_unique
+            or not daily.index.is_unique or not daily.index.is_monotonic_increasing
+            or daily.index.hasnans or not test_params_rets.columns.isin(daily.columns).all()):
+        raise ValueError("Check chronological dates, monthly observations and asset labels")
+    periods = daily.index.to_period("M")
     monthly_covs = {}
-    for month_start in test_params_rets.index:
-        year = month_start.year
-        month = month_start.month
-        mask = (full_history_rets_d.index.year == year) & (full_history_rets_d.index.month == month)
-        daily_in_month = full_history_rets_d.loc[mask, test_params_rets.columns]
-        if daily_in_month.shape[0] > 1:
-            n_days = daily_in_month.shape[0]
-            cov_matrix = daily_in_month.cov(ddof=1) * n_days
-        else:
-            cov_matrix = pd.DataFrame(np.nan, index=test_params_rets.columns, columns=test_params_rets.columns)
-        monthly_covs[month_start] = cov_matrix
+    for date, month in zip(test_params_rets.index, months):
+        block = daily.loc[periods == month, test_params_rets.columns]
+        if len(block) < 2 or not np.isfinite(block.values).all():
+            raise ValueError(f"Insufficient or incomplete daily observations for {month}")
+        # Preserve the original centred, trading-day-scaled sample covariance.
+        monthly_covs[date] = block.cov(ddof=1) * len(block)
     return monthly_covs
 
 
@@ -65,7 +68,7 @@ def estimation_covariance(
     ]
     if isinstance(estimators, str):
         estimators = [estimators]
-    covest = CovarianceEstimator(train_df.values)
+    covest = CovarianceEstimator(train_df)
     cov_matrices = {}
     betas_results = {} if get_coeffs else None
     for estimator in estimators:
@@ -123,18 +126,25 @@ def mse_diagonal(implied_diag, realized_diag):
     return np.mean((implied_diag - realized_diag) ** 2)
 
 def ratio_test(implied_diag, realized_diag):
-    return np.sqrt(implied_diag / realized_diag)
+    implied, realized = np.asarray(implied_diag), np.asarray(realized_diag)
+    if (implied < 0).any() or (realized < 0).any():
+        raise ValueError("Negative variance")
+    return np.sqrt(np.divide(implied, realized, out=np.full(implied.shape, np.nan), where=realized > 0))
 
 from scipy.stats import spearmanr
 def spearman_rank_corr(implied_vol, realized_vol):
     pred_ranks = pd.Series(implied_vol).rank()
     real_ranks = pd.Series(realized_vol).rank()
+    if pred_ranks.nunique() < 2 or real_ranks.nunique() < 2:
+        return np.nan
     corr, _ = spearmanr(pred_ranks, real_ranks)
     return corr
 
 def condition_number(cov):
-    eigvals = np.linalg.eigvalsh(cov)
-    return np.max(eigvals) / np.min(eigvals)
+    eigvals = np.linalg.eigvalsh(_covariance_array(cov))
+    if eigvals[0] <= np.finfo(float).eps * len(eigvals) * eigvals[-1]:
+        return np.inf
+    return eigvals[-1] / eigvals[0]
 
 
 def validation_covariance(
@@ -157,23 +167,25 @@ def validation_covariance(
     Returns:
         pd.DataFrame: Comparison table with estimators as rows and metrics as columns
     """
+    available = ['frobenius', 'mse_diagonal', 'ratio_test_mean', 'ratio_test_std', 'spearman_rank', 'condition_number']
     if metrics is None:
-        metrics = ['frobenius', 'mse_diagonal', 'ratio_test_mean', 'ratio_test_std', 'spearman_rank', 'condition_number']
+        metrics = available
+    if not metrics or set(metrics).difference(available):
+        raise ValueError("Unknown or empty metric selection")
     
     # Calculate realized covariance from daily data
     monthly_realized_covs = calculate_realised_covariance(outsample_rets, outsample_rets_d)
     
     # Average realized covariance across all months (simple approach)
     realized_cov_avg = np.mean([cov.values for cov in monthly_realized_covs.values()], axis=0)
-    realized_cov_df = pd.DataFrame(realized_cov_avg, index=outsample_rets.columns, columns=outsample_rets.columns)
+    realized_cov_values = _covariance_array(realized_cov_avg, outsample_rets.columns)
     
     # Initialize results dictionary
     results = {metric: {} for metric in metrics}
     
     # Loop through each estimator and compute metrics
     for estimator_name, estimated_cov in cov_matrices.items():
-        estimated_cov_values = estimated_cov.values
-        realized_cov_values = realized_cov_df.values
+        estimated_cov_values = _covariance_array(estimated_cov, outsample_rets.columns)
         
         if 'frobenius' in metrics:
             results['frobenius'][estimator_name] = frobenius_norm(estimated_cov_values, realized_cov_values)
@@ -282,7 +294,7 @@ def shrinkage_sensitivity_analysis(
     results = {target: {} for target in targets}
     
     # Pre-compute target matrices that don't depend on intensity
-    covest = CovarianceEstimator(train_df.values)
+    covest = CovarianceEstimator(train_df)
     target_matrices = {}
     
     for target_name in targets:
@@ -292,7 +304,7 @@ def shrinkage_sensitivity_analysis(
             target_matrices[target_name] = covest.scaled_identity_covariance()
         elif target_name == 'OLS':
             # Fit factor model to get covariance
-            covest_temp = CovarianceEstimator(train_df.values)
+            covest_temp = CovarianceEstimator(train_df)
             covest_temp.fit_factor_model_via_reg(
                 factor_returns=train_factor_df,
                 model_type='OLS'
@@ -306,8 +318,8 @@ def shrinkage_sensitivity_analysis(
         target_matrix = target_matrices[target_name]
         
         for intensity in intensities:
-            # Round intensity to avoid floating point precision issues
-            intensity_key = np.round(intensity, 2)
+            # Distinct grid points must not overwrite each other.
+            intensity_key = float(intensity)
             
             # Estimate shrunk covariance using estimation_covariance
             cov_matrices = estimation_covariance(
@@ -326,7 +338,7 @@ def shrinkage_sensitivity_analysis(
                 metrics=metrics
             )
             
-            # Store results with rounded key
+            # Store results at the requested intensity
             results[target_name][intensity_key] = {
                 'cov_matrix': cov_matrices['Shrinkage'],
                 'metrics': validation_results.loc['Shrinkage'].to_dict()
