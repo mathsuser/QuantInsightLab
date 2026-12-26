@@ -92,13 +92,15 @@ def get_regime_data(factor_df: pd.DataFrame,
     if 'Mkt-RF' not in factor_df.columns:
         raise KeyError("factor_df must contain 'Mkt-RF' column for regime detection")
     
+    if not factor_df.index.equals(returns_df.index) or not factor_df.index.is_unique:
+        raise ValueError("Regime inputs require matching unique dates")
     # Apply regime-based filtering
     if regime_type == 'crash':
         mask = factor_df['Mkt-RF'] <= -threshold
     elif regime_type == 'expansion': 
         mask = factor_df['Mkt-RF'] >= threshold
     elif regime_type == 'all':
-        mask = factor_df.index  # No filtering - use all data
+        return factor_df, returns_df
     else:
         raise ValueError(f"Unknown regime: {regime_type}. Must be one of ['crash', 'expansion', 'all']")
     
@@ -262,10 +264,10 @@ def run_asset_regression(
     loadings_df = model.get_factor_loadings(
         factor_names=factor_names,
         asset_name=asset,
-        as_dataframe=True
+        as_dataframe=True, precision=None
     )
     residuals = model.get_residuals()
-    residual_std = residuals.std()
+    residual_std = np.std(residuals, ddof=1)
     sse = (residuals ** 2).sum()
     fit_stats = model.get_fit_statistics() if hasattr(model, 'get_fit_statistics') else {}
     r2 = fit_stats.get('r2', None)
@@ -533,7 +535,7 @@ def plot_cv_results(model, X, y, cv_params,
             box_labels.append(f'{param_val:.1e}')
 
         # Create box plot
-        bp = ax3.boxplot(box_data, labels=box_labels, patch_artist=True)
+        bp = ax3.boxplot(box_data, tick_labels=box_labels, patch_artist=True)
 
         # Color boxes with gradient (darker = better performance)
         colors = plt.cm.viridis(np.linspace(0.3, 0.9, len(bp['boxes'])))

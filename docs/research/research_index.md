@@ -27,7 +27,7 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 **Q08 · How sensitive are the results to the covariance estimator?** Continue with [Part 2](../../notebooks/portfolio/MVO_Robust_Part_2.ipynb), the [covariance experiment](../../notebooks/portfolio/covariance_estimator.ipynb) and [estimators](../../src/estimators/CovarianceEstimator.py). Distinguish comparing matrices from comparing the Q06 or Q07 portfolios built with them. The [worked guide](../covariance_estimation.md) explains the rank limitation. Acquisition, recalibration and directory cleanup examples are preserved as non-executing Markdown.
 
-**Q09 · How much of an asset’s return can factors explain?** Compare the [energy stocks example](../../notebooks/equities/fama_french_energy_stocks.ipynb) and [factor return example](../../notebooks/portfolio/returns_factor_estimator.ipynb) with the [regression models](../../src/estimators/returns_estimators/Regression_models.py). Check the alignment of asset and factor returns from Q04. The energy example refers to an earlier `estimators.equities.factor_estimators` module.
+**Q09 · How much of an asset’s return can factors explain?** Compare the [energy stocks example](../../notebooks/equities/fama_french_energy_stocks.ipynb) and [factor return example](../../notebooks/portfolio/returns_factor_estimator.ipynb) with the [regression models](../../src/estimators/returns_estimators/Regression_models.py). The [worked guide](../factor_return_estimation.md) follows the monthly alignment of returns and factors from Q04 and explains what information is available during calibration and evaluation.
 
 **Q10 · Does a fitted model hold up on later observations?** Read the [S&P 100 example](../../notebooks/portfolio/SP100_Regression.ipynb) with the [data split](../../scripts/MVO/data_split.py) and [parameter selection](../../scripts/MVO/hyperparameter_tuning_regression.py). For Q09, distinguish the observations used to fit and select a model from those used to assess it.
 
@@ -36,6 +36,12 @@ The Q numbers identify research questions. They do not imply that a study has be
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q09 offline verification
+
+The [original LASSO case](../../tests/estimators/test_regressionmodel_lasso.py) with revised statistical assertions and [29 additional cases](../../tests/estimators/test_q09_factors.py) passed in a clean Python 3.13.16 environment. All 20 Q08 cases also passed. The [repository-wide run](#offline-test-selection) recorded 386 passes, 16 exclusions and three known Q11 failures.
+
+Run each notebook in order with the project kernel. XLE uses the monthly total returns in `data/processed/returns/us_equities/XLE/20250923/` and `data/raw/fama_french_5f_monthly.pkl`. XLK uses `returns.pkl` and `fama_french_factors.pkl` in `data/mvo_data/XLK_monthly_20251029/`. The 20 XLE and 34 XLK code cells reproduced the numerical study results offline. The XLE snapshot differs from the one used for the original 17-stock illustration.
 
 ## Q08 offline verification
 

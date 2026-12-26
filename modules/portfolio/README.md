@@ -25,6 +25,8 @@ Aspiring quants, finance students, and advanced retail investors seeking a princ
   Introduction to return forecasting using macro, fundamental, and style factors.
 - [🧬 Fama-French Models for Equities](./fama_french_models.md)  
   Detailed construction, intuition, and limitations of Fama-French 3/5/6 factor models.
+- [Factor alignment and out-of-sample explanation](../../docs/factor_return_estimation.md)
+  Follow one stock across the calibration date and compare the XLE and XLK results.
 
 ## 📈 Diagnostics & Implementation
 - Portfolio statistics and decomposition (coming soon)

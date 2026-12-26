@@ -450,8 +450,6 @@ def _get_default_output_dir() -> Path:
     project_root = _get_project_root()
     output_dir = project_root / "data" / "outputs" / "portfolio" / "MVO"
     
-    # Create directory if it doesn't exist
-    output_dir.mkdir(parents=True, exist_ok=True)
     
     return output_dir
 
@@ -507,8 +505,50 @@ def get_model_name_string(model_type):
     }
     return mapping.get(model_type, str(model_type.value))
 
+def align_monthly(returns, factors):
+    """Pair observations by economic month, without shifting the values."""
+    def normalise(frame):
+        if not isinstance(frame.index, pd.DatetimeIndex) or frame.empty:
+            raise ValueError("Expected nonempty monthly observations with dates")
+        dates = frame.index.to_period("M")
+        if dates.hasnans or not dates.is_unique or not frame.columns.is_unique:
+            raise ValueError("Missing dates or duplicate months/columns")
+        ordered = frame.set_axis(dates.to_timestamp("M")).sort_index()
+        if not np.isfinite(ordered.to_numpy()).all():
+            raise ValueError("Non-finite monthly observations")
+        return ordered
+
+    returns, factors = normalise(returns), normalise(factors)
+    expected = pd.date_range(returns.index[0], returns.index[-1], freq="ME")
+    if not returns.index.equals(expected) or not factors.index.equals(expected):
+        raise ValueError("Returns and factors must cover the same consecutive months")
+    return returns, factors
+
+
+def active_history(train, min_months):
+    """Use first nonzero return as an activity proxy only for zero-padded snapshots."""
+    if min_months < 1 or min_months > len(train):
+        raise ValueError("Invalid calibration length")
+    active = train.ne(0).cummax()
+    return train.loc[:, active.sum() >= min_months].where(active)
+
+
+def holdout_metrics(actual, predicted):
+    """Conditional fit on realised factors. Bias is fitted minus observed."""
+    a, p = np.asarray(actual, dtype=float), np.asarray(predicted, dtype=float)
+    if a.shape != p.shape or a.ndim != 1 or not a.size or not np.isfinite([a, p]).all():
+        raise ValueError("Expected paired finite observations")
+    error = p - a
+    total = np.sum((a - a.mean())**2)
+    return {
+        "MAE": np.abs(error).mean(), "RMSE": np.sqrt(np.mean(error**2)),
+        "OOS_R2": 1 - np.sum(error**2) / total if np.ptp(a) else np.nan,
+        "Directional_Accuracy": np.mean((a > 0) == (p > 0)), "Bias": error.mean(),
+    }
+
+
 def analyze_ticker_comprehensive(ticker, train_rets, test_rets, train_factors, test_factors, factor_names, 
-                               config_preset="production", display_options=False, plot_options=False, save_outputs=False, output_directory=None):
+                               config_preset="production", display_options=False, plot_options=False, save_outputs=False, output_directory=None, cv_jobs=None):
     """
     Complete factor model analysis for a single ticker.
     Returns a comprehensive results dictionary.
@@ -530,8 +570,18 @@ def analyze_ticker_comprehensive(ticker, train_rets, test_rets, train_factors, t
     - Tuple of (methods_comparison, summary_stats, r2_df, oos_metrics_df, extended_results)
     """
     
+    train_rets, train_factors = align_monthly(train_rets[[ticker]], train_factors)
+    test_rets, test_factors = align_monthly(test_rets[[ticker]], test_factors)
+    if train_rets.index[-1] >= test_rets.index[0]:
+        raise ValueError("Calibration must precede evaluation")
+    if not factor_names or len(set(factor_names)) != len(factor_names) or "RF" in factor_names:
+        raise ValueError("Use distinct explanatory factors and reserve RF for excess returns")
+
     # Get configuration from factory
     regression_config, model_params, cv_params = RegressionConfigFactory.get_configs_for_analysis(config_preset)
+    if cv_jobs is not None:
+        for settings in (cv_params.lasso, cv_params.ridge, cv_params.elastic_net):
+            settings["n_jobs"] = cv_jobs
 
     # Step 1: Set the X and the y
     X = train_factors[factor_names]  # Factor data (features)
@@ -543,16 +593,9 @@ def analyze_ticker_comprehensive(ticker, train_rets, test_rets, train_factors, t
     methods_comparison = pd.DataFrame(index=factor_names, columns=STANDARD_MODEL_NAMES)
     r2_df = pd.DataFrame(index=STANDARD_MODEL_NAMES, columns=['r2', 'adj_r2'])
     oos_metrics = {}
-    extended_predictions = {mod: [] for mod in STANDARD_MODEL_NAMES}
-    extended_actual = []
-    extended_dates = []
-
-    # Prepare extended_actual and extended_dates once
-    for i in range(len(test_rets)):
-        # Get factor values and actual return for month i
-        month_actual = test_rets.iloc[i][ticker] - test_factors.iloc[i]['RF']
-        extended_actual.append(month_actual)
-        extended_dates.append(test_factors.index[i])
+    extended_results = pd.DataFrame({
+        "Date": test_rets.index, "Actual": test_rets[ticker] - test_factors["RF"]
+    }).reset_index(drop=True)
 
     # Step 3: Run the regression to get the factor loadings
     for model_name in model_names:
@@ -569,69 +612,17 @@ def analyze_ticker_comprehensive(ticker, train_rets, test_rets, train_factors, t
             model = RegressionModel(model_type=model_name, model_params=model_params, config=regression_config)
             model.cross_validate_parameters(X, y, cv_params=cv_params)
 
-        # Get the loadings
-        loadings_df = model.display_factor_loadings(
-                    factor_names=factor_names,
-                    asset_name=ticker,
-                    precision=4)
-        
-        # In sample metrics 
-        R_2 = model._last_fit_stats
-        methods_comparison[mod] = loadings_df.loc[ticker, factor_names]
-        r2_df.loc[mod, 'r2'] = R_2['r2']
-        r2_df.loc[mod, 'adj_r2'] = R_2['adj_r2']
+        methods_comparison[mod] = model.coef_
+        stats = model.get_fit_statistics()
+        r2_df.loc[mod] = [stats["r2"], stats["adj_r2"]]
+        predicted = model.predict(test_factors[factor_names])
+        actual = extended_results["Actual"]
+        extended_results[f"{mod}_Pred"] = predicted
+        extended_results[f"{mod}_Error"] = predicted - actual
+        extended_results[f"{mod}_AbsError"] = (predicted - actual).abs()
+        oos_metrics[mod] = holdout_metrics(actual, predicted)
 
-        # Prediction step - moved inside model loop
-        for i in range(len(test_rets)):
-            month_factors = test_factors.iloc[i][factor_names]
-            month_factors_df = pd.DataFrame([month_factors.values], columns=factor_names)
-            prediction = model.predict(month_factors_df)[0]
-            extended_predictions[mod].append(prediction)
-
-    # Step 4: Build extended_results DataFrame with all predictions
-    extended_results = pd.DataFrame({
-        'Date': extended_dates,
-        'Actual': extended_actual
-    })
-
-    # Add model predictions and calculate errors
-    for mod in [model_name for model_name in STANDARD_MODEL_NAMES]:
-        extended_results[f'{mod}_Pred'] = extended_predictions[mod]
-        extended_results[f'{mod}_Error'] = extended_results[f'{mod}_Pred'] - extended_results['Actual']
-        extended_results[f'{mod}_AbsError'] = extended_results[f'{mod}_Error'].abs()
-
-    # Step 5: Calculate OOS metrics
-    for mod in [model_name for model_name in STANDARD_MODEL_NAMES]:
-        actual = extended_results['Actual']
-        predicted = extended_results[f'{mod}_Pred']
-        errors = extended_results[f'{mod}_Error']
-        abs_errors = extended_results[f'{mod}_AbsError']
-        
-        # Calculate metrics
-        mae = abs_errors.mean()  # Mean Absolute Error
-        rmse = np.sqrt((errors ** 2).mean())  # Root Mean Squared Error
-        
-        # Out-of-sample R²
-        ss_res = (errors ** 2).sum()
-        ss_tot = ((actual - actual.mean()) ** 2).sum()
-        oos_r2 = 1 - (ss_res / ss_tot)
-        
-        # Directional accuracy (same sign)
-        directional_accuracy = ((actual > 0) == (predicted > 0)).mean()
-        
-        # Bias (mean error)
-        bias = errors.mean()
-        
-        oos_metrics[mod] = {
-            'MAE': mae,
-            'RMSE': rmse,
-            'OOS_R2': oos_r2,
-            'Directional_Accuracy': directional_accuracy,
-            'Bias': bias
-        }    
-
-
-    oos_metrics_df = pd.DataFrame(oos_metrics).round(4)
+    oos_metrics_df = pd.DataFrame(oos_metrics)[STANDARD_MODEL_NAMES]
     # Step 6: Calculate Summary stats
     summary_stats = pd.DataFrame({
         'Mean_Absolute_Loading': methods_comparison.abs().mean(),
@@ -648,11 +639,11 @@ def analyze_ticker_comprehensive(ticker, train_rets, test_rets, train_factors, t
     if plot_options:
         print("Plotting factor loadings comparison...")
         fig1 = plot_factor_loadings_with_defaults(methods_comparison, factor_names, ticker)
-        plt.show(fig1)
+        plt.show()
         #
         print("Plotting out-of-sample performance dashboard...")
         fig2 = plot_oos_performance_with_defaults(extended_results, oos_metrics_df, STANDARD_MODEL_NAMES, ticker)
-        plt.show(fig2)
+        plt.show()
 
         # Optionally save plots
         if save_outputs:

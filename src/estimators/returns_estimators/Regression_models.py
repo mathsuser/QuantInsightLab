@@ -272,7 +272,7 @@ class RegressionModel:
         else:
             if self.config.fit_intercept:
                 intercept = self.model.intercept_
-                loadings = np.column_stack([intercept, coefficients.T])
+                loadings = np.vstack([intercept, coefficients.T])
             else:
                 loadings = coefficients.T
             if isinstance(asset_name, list):
@@ -288,7 +288,7 @@ class RegressionModel:
                 columns=full_factor_names,
                 index=column_names
             )
-            return loadings_df.round(precision)
+            return loadings_df if precision is None else loadings_df.round(precision)
         else:
             return loadings
 
@@ -300,13 +300,7 @@ class RegressionModel:
         """
         if not hasattr(self, '_last_fit_stats'):
             raise ValueError("Model must be fitted before accessing fit statistics.")
-        stats = self._last_fit_stats.copy()
-        # Unbiased residual variance (sigma^2)
-        n = stats['n_obs']
-        p = stats['n_features'] + (1 if self.config.fit_intercept else 0)
-        unbiased_sigma2 = np.sum(self._residuals ** 2) / (n - p)
-        stats['unbiased_residual_variance'] = unbiased_sigma2
-        return stats
+        return self._last_fit_stats.copy()
 
     def get_residuals(self) -> Optional[np.ndarray]:
         """
@@ -341,7 +335,9 @@ class RegressionModel:
             print(loadings_df)
             if hasattr(self, '_last_fit_stats'):
                 print(f"\nR-squared: {self._last_fit_stats.get('r2', 'N/A'):.4f}")
-                print(f"Adjusted R-squared: {self._last_fit_stats.get('adj_r2', 'N/A'):.4f}")
+                if self.model_type == ModelType.OLS:
+                    basis = "centred" if self.model.fit_intercept else "uncentred"
+                    print(f"Adjusted R-squared ({basis}): {self._last_fit_stats['adj_r2']:.4f}")
         return loadings_df
     
     
@@ -358,86 +354,69 @@ class RegressionModel:
         Returns:
         - dict: Best parameters and error grid
         """
-        cv_params = cv_params or DEFAULT_CV_PARAMS
-        params = cv_params.get_params(self.model_type)
+        self._check_inputs(X, Y)
+        if not isinstance(Y, pd.DataFrame) or not Y.columns.is_unique or Y.empty:
+            raise ValueError("Global CV needs distinct asset columns")
+        scores = []
+        for asset in Y:
+            search = self._search(cv_params)
+            search.fit(X, Y[asset])
+            scores.append(search.cv_results_["mean_test_score"])
+        # sklearn maximises scores. Negation retains the original MSE error grid.
+        errors = -np.mean(scores, axis=0)
+        if not np.isfinite(errors).all():
+            raise ValueError("Undefined cross-validation score")
+        grid = search.cv_results_["params"]
+        keys = [(g["alpha"], g["l1_ratio"]) if "l1_ratio" in g else g["alpha"] for g in grid]
+        return {"best_params": grid[np.argmin(errors)], "error_grid": dict(zip(keys, errors))}
 
+    @staticmethod
+    def _check_inputs(X, y):
+        if isinstance(X, (pd.DataFrame, pd.Series)):
+            if not X.index.is_unique or not X.index.is_monotonic_increasing:
+                raise ValueError("Expected unique chronological observations")
+            if isinstance(y, (pd.DataFrame, pd.Series)) and not X.index.equals(y.index):
+                raise ValueError("Factor and return dates differ")
+        if len(X) != len(y) or not np.isfinite(np.asarray(X)).all() or not np.isfinite(np.asarray(y)).all():
+            raise ValueError("Expected finite paired observations")
 
+    def _record_fit(self, X, y, calculate_stats=True):
+        self.__dict__.pop("_last_fit_stats", None)
+        prediction = self.model.predict(X)
+        if prediction.ndim == 1 and np.ndim(y) == 2 and y.shape[1] == 1:
+            y = y.iloc[:, 0] if isinstance(y, pd.DataFrame) else np.asarray(y).ravel()
+        self._residuals = (np.asarray(y) if isinstance(y, list) else y) - prediction
+        if not calculate_stats:
+            return
+        n, k = X.shape
+        intercept = self.model.fit_intercept
+        design = np.column_stack((np.ones(n), X)) if intercept else np.asarray(X)
+        rank = np.linalg.matrix_rank(design)
+        rss = np.sum(np.square(np.asarray(self._residuals)), axis=0)
+        values = np.asarray(y, dtype=float)
+        centered = np.sum((values - values.mean(axis=0))**2, axis=0)
+        centered = np.where(np.ptp(values, axis=0) == 0, 0, centered)
+        total = np.sum(values**2, axis=0)
 
-        if self.model_type == ModelType.LASSO:
-            alphas = np.logspace(np.log10(1e-6), np.log10(params['max_lambda_hat']), num=params['n_lambda_hat'])
-            param_grid = {'alpha': alphas}
-            base_model = Lasso(random_state=params['random_state'], fit_intercept=True)
-        elif self.model_type == ModelType.RIDGE:
-            alphas = np.logspace(np.log10(1e-6), np.log10(params['max_lambda']), num=params['n_lambda'])
-            param_grid = {'alpha': alphas}
-            base_model = Ridge(random_state=params['random_state'], fit_intercept=True)
-        elif self.model_type == ModelType.ELASTIC_NET:
-            alphas = np.logspace(np.log10(1e-6), np.log10(params['max_lambda_hat']), num=params['n_lambda_hat'])
-            l1_ratios = np.linspace(0.1, params['max_l1_ratio'], params['n_l1_ratio'])
-            param_grid = {'alpha': alphas, 'l1_ratio': l1_ratios}
-            base_model = ElasticNet(random_state=params['random_state'], fit_intercept=True)
-        else:
-            raise ValueError(f"Global cross-validation not implemented for {self.model_type}")
+        def score(denominator):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return np.where(denominator > 0, 1 - rss / denominator, np.nan)[()]
 
-        cv_splitter = TimeSeriesSplit(n_splits=params['n_folds'])
-
-        mean_errors = []
-        if self.model_type != ModelType.ELASTIC_NET:
-            param_list = param_grid['alpha']
-            for alpha in param_list:
-                asset_errors = []
-                for ticker in Y.columns:
-                    y = Y[ticker]
-                    fold_errors = []
-                    for train_index, val_index in cv_splitter.split(X):
-                        # Consistent access: slice by train/val indices for both X and y
-                        X_train, X_val = X.iloc[train_index], X.iloc[val_index]
-                        y_train, y_val = y.iloc[train_index], y.iloc[val_index]
-                        if self.model_type == ModelType.RIDGE:
-                            model = Ridge(alpha=alpha, random_state=params['random_state'], fit_intercept=True)
-                        elif self.model_type == ModelType.LASSO:
-                            model = Lasso(alpha=alpha, random_state=params['random_state'], fit_intercept=True)
-                        else:
-                            raise ValueError(f"Unsupported model type: {self.model_type}")
-                        model.fit(X_train, y_train)
-                        y_pred = model.predict(X_val)
-                        mse = mean_squared_error(y_val, y_pred)
-                        fold_errors.append(mse)
-                    asset_errors.append(np.mean(fold_errors))
-                mean_errors.append(np.mean(asset_errors))
-
-            best_idx = np.argmin(mean_errors)
-            best_alpha = param_list[best_idx]
-            best_params = {'alpha': best_alpha}
-            error_grid = dict(zip(param_list, mean_errors))
-            return {'best_params': best_params, 'error_grid': error_grid}
-        else:
-            alphas = param_grid['alpha']
-            l1_ratios = param_grid['l1_ratio']
-            error_grid = {}
-            best_score = np.inf
-            best_params = None
-            for alpha in alphas:
-                for l1_ratio in l1_ratios:
-                    asset_errors = []
-                    for ticker in Y.columns:
-                        y = Y[ticker]
-                        fold_errors = []
-                        for train_index, val_index in cv_splitter.split(X):
-                            X_train, X_val = X.iloc[train_index], X.iloc[val_index]
-                            y_train, y_val = y.iloc[train_index], y.iloc[val_index]
-                            model = ElasticNet(alpha=alpha, l1_ratio=l1_ratio, random_state=params['random_state'], fit_intercept=True)
-                            model.fit(X_train, y_train)
-                            y_pred = model.predict(X_val)
-                            mse = mean_squared_error(y_val, y_pred)
-                            fold_errors.append(mse)
-                        asset_errors.append(np.mean(fold_errors))
-                    mean_error = np.mean(asset_errors)
-                    error_grid[(alpha, l1_ratio)] = mean_error
-                    if mean_error < best_score:
-                        best_score = mean_error
-                        best_params = {'alpha': alpha, 'l1_ratio': l1_ratio}
-            return {'best_params': best_params, 'error_grid': error_grid}
+        r2 = score(centered)
+        uncentered = score(total)
+        adjusted = variance = np.nan
+        # Classical OLS degrees of freedom use the rank of the fitted design.
+        # Penalised fits have different effective degrees of freedom.
+        if self.model_type == ModelType.OLS and n > rank:
+            variance = rss / (n - rank)
+            base = r2 if intercept else uncentered
+            adjusted = 1 - (1 - base) * (n - int(intercept)) / (n - rank)
+        self._last_fit_stats = {
+            "r2": r2, "uncentered_r2": uncentered, "adj_r2": adjusted,
+            "unbiased_residual_variance": variance, "n_obs": n, "n_features": k,
+            "design_rank": rank, "residual_mse": rss / n,
+            "residual_std": np.std(self._residuals, axis=0, ddof=1) if n > 1 else np.nan,
+        }
 
     def fit_with_stats(self, X, y, calculate_stats: bool = True):
         """
@@ -451,36 +430,11 @@ class RegressionModel:
         Returns:
         - self: Fitted model with residuals
         """
-        # Fit the model
+        self._check_inputs(X, y)
         self.model.fit(X, y)
-        
-        # Calculate predictions and store residuals
-        y_pred = self.model.predict(X)
-        self._residuals = y - y_pred  # Store residuals
-        
-        # Calculate additional statistics if requested
-        if calculate_stats:
-            # Calculate R-squared using stored residuals
-            ss_res = np.sum(self._residuals ** 2)
-            ss_tot = np.sum((y - np.mean(y)) ** 2)
-            r2 = 1 - (ss_res / ss_tot)
-            
-            # Calculate Adjusted R-squared
-            n = X.shape[0]  # number of observations
-            p = X.shape[1]  # number of features
-            adj_r2 = 1 - (1 - r2) * (n - 1) / (n - p - 1)
-            
-            # Store statistics including residual std
-            self._last_fit_stats = {
-                'r2': r2,
-                'adj_r2': adj_r2,
-                'n_obs': n,
-                'n_features': p,
-                'residual_std': self._residuals.std()  # Add residual std
-            }
-        
+        self._record_fit(X, y, calculate_stats)
         return self
-    
+
     def fit(self, X, y):
         """Simple fit method for backwards compatibility."""
         return self.fit_with_stats(X, y, calculate_stats=False)
@@ -532,7 +486,7 @@ class RegressionModel:
         """Get information about the current model configuration."""
         info = {
             "model_type": self.model_type.value,
-            "parameters": self.model_params.get_params(self.model_type),
+            "parameters": self.model.get_params(),
             "config": self.config.to_dict(),
             "market_regime": self.config.market_regime.value
         }
@@ -557,73 +511,13 @@ class RegressionModel:
         Returns:
         - dict: Best parameters and CV results
         """
-        cv_params = cv_params or DEFAULT_CV_PARAMS
-        params = cv_params.get_params(self.model_type)
-
-        
-        if self.model_type == ModelType.LASSO:
-            # Create lambda_hat grid (course-consistent)
-            alphas = np.logspace(np.log10(1e-6), np.log10(params['max_lambda_hat']),
-                            num=params['n_lambda_hat'])
-            param_grid = {'alpha': alphas}
-            base_model = Lasso(random_state=params['random_state'], fit_intercept=True)
-            
-        elif self.model_type == ModelType.RIDGE:
-            print("Ridge CV params:", params['max_lambda'], params['n_lambda'])
-            alphas = np.logspace(np.log10(1e-6), np.log10(params['max_lambda']), 
-                               num=params['n_lambda'])
-            param_grid = {'alpha': alphas}
-            base_model = Ridge(random_state=params['random_state'], fit_intercept=True)
-            
-        elif self.model_type == ModelType.ELASTIC_NET:
-            alphas = np.logspace(np.log10(1e-6), np.log10(params['max_lambda_hat']),
-                               num=params['n_lambda_hat'])
-            l1_ratios = np.linspace(0.1, params['max_l1_ratio'], params['n_l1_ratio'])
-            param_grid = {'alpha': alphas, 'l1_ratio': l1_ratios}
-            base_model = ElasticNet(random_state=params['random_state'], fit_intercept=True)
-            
-        else:
-            raise ValueError(f"Cross-validation not implemented for {self.model_type}")
-        
-        # Use TimeSeriesSplit for financial data
-        cv_splitter = TimeSeriesSplit(n_splits=params['n_folds'])
-        
-        # Perform GridSearchCV
-        clf = GridSearchCV(
-            base_model, 
-            param_grid, 
-            cv=cv_splitter, 
-            refit=True,
-            scoring=params['scoring'],  # Use configurable scoring method
-            n_jobs=params['n_jobs']  # Use all available CPU cores for parallelization
-        )
-        
+        self._check_inputs(X, y)
+        clf = self._search(cv_params)
         clf.fit(X, y)
-        
-        # Update model with best parameters
+        if not np.isfinite(clf.best_score_):
+            raise ValueError("Undefined cross-validation score")
         self.model = clf.best_estimator_
-        
-        # Recalculate R² and adjusted R² with the best model
-        y_pred = self.model.predict(X)
-        self._residuals = y - y_pred  # Store residuals for consistency
-        ss_res = np.sum((y - y_pred) ** 2)
-        ss_tot = np.sum((y - np.mean(y)) ** 2)
-        r2 = 1 - (ss_res / ss_tot)
-        
-        # Calculate Adjusted R-squared
-        n = X.shape[0]  # number of observations
-        p = X.shape[1]  # number of features
-        adj_r2 = 1 - (1 - r2) * (n - 1) / (n - p - 1)
-        
-        # Store updated statistics
-        self._last_fit_stats = {
-            'r2': r2,
-            'adj_r2': adj_r2,
-            'n_obs': n,
-            'n_features': p,
-            'residual_std': self._residuals.std()  # Add residual std for consistency
-        }
-        
+        self._record_fit(X, y)
         # Store CV results
         self._cv_results = {
             'best_params': clf.best_params_,
@@ -638,5 +532,17 @@ class RegressionModel:
                 print(f"Best l1_ratio = {clf.best_params_['l1_ratio']:.3f}")
         
         return self._cv_results
-    
-    
+
+    def _search(self, cv_params):
+        params = (cv_params or DEFAULT_CV_PARAMS).get_params(self.model_type)
+        if self.model_type == ModelType.OLS:
+            raise ValueError("OLS has no penalty to tune")
+        name = "lambda" if self.model_type == ModelType.RIDGE else "lambda_hat"
+        grid = {"alpha": np.logspace(-6, np.log10(params["max_" + name]), params["n_" + name])}
+        if self.model_type == ModelType.ELASTIC_NET:
+            grid["l1_ratio"] = np.linspace(0.1, params["max_l1_ratio"], params["n_l1_ratio"])
+        model = self._initialize_model()
+        model.set_params(random_state=params["random_state"])
+        return GridSearchCV(model, grid, cv=TimeSeriesSplit(params["n_folds"]),
+                            scoring=params["scoring"], n_jobs=params["n_jobs"],
+                            refit=True, error_score="raise")

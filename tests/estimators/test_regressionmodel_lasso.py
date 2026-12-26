@@ -39,8 +39,9 @@ class TestRegressionModelLasso(unittest.TestCase):
         self.assertIn('residual_std', stats)
         self.assertIn('unbiased_residual_variance', stats)
         self.assertGreater(stats['r2'], 0.5)  # Should fit well
-        self.assertGreater(stats['adj_r2'], 0.5)
-        self.assertGreater(stats['unbiased_residual_variance'], 0)
+        self.assertTrue(np.isnan(stats['adj_r2']))
+        self.assertTrue(np.isnan(stats['unbiased_residual_variance']))
+        self.assertAlmostEqual(stats['residual_mse'], np.mean((self.y - model.predict(self.X)) ** 2))
 
         # Test coef_ and intercept_ properties
         self.assertTrue(hasattr(model, 'coef_'))
