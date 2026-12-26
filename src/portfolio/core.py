@@ -104,7 +104,7 @@ def compute_enbc(weights: pd.Series, cov: pd.DataFrame) -> float:
     # Align covariance matrix
     cov = cov.loc[weights.index, weights.index]
     w = weights.values.reshape(-1, 1)
-    sigma_p = np.sqrt(float(w.T @ cov.values @ w))
+    sigma_p = np.sqrt((w.T @ cov.values @ w).item())
     if sigma_p == 0 or np.sum(weights) == 0:
         return np.nan
     marginal_rc = cov.values @ w / sigma_p  # shape (N, 1)

@@ -31,15 +31,33 @@ import pandas as pd
 def _normalize_series(s, eps: float = 1e-16) -> pd.Series:
     """
     Long-only normalization: clip negatives to 0, then divide by sum.
-    Falls back to equal weights if sum is ~0.
     """
-    s = s.copy()
+    if not s.index.is_unique or not np.isfinite(s).all():
+        raise ValueError("Weights must be finite and uniquely labelled")
     s = s.clip(lower=0.0)
-    total = float(s.sum())
-    if total <= eps:
-        n = s.shape[0]
-        return pd.Series(1.0 / n, index=s.index)
-    return s / total
+    if s.sum() <= eps:
+        raise ValueError("No eligible assets")
+    return s / s.sum()
+
+
+def _capitalisation(r, cap_weights, rebalance_date, threshold):
+    # A target for the next month can use the last completed training observation.
+    cutoff = r.index[-1] if rebalance_date is None else rebalance_date
+    if cutoff > r.index[-1] or not cap_weights.index.is_unique or not cap_weights.columns.is_unique:
+        raise ValueError("Require unique capitalisation observations available by training end")
+    if cutoff not in cap_weights.index:
+        raise ValueError("Missing capitalisation date")
+    cw = cap_weights.loc[cutoff].reindex(r.columns)
+    if not np.isfinite(cw).all() or (cw < 0).any() or cw.sum() <= 0:
+        raise ValueError("Invalid or missing capitalisation weights")
+    if threshold is not None:
+        if not 0 <= threshold <= 1:
+            raise ValueError("Invalid microcap threshold")
+        cw = cw.where(cw >= threshold, 0.)
+    if cw.sum() <= 0:
+        raise ValueError("No eligible assets")
+    return cw
+
 
 def weight_equal(r: pd.DataFrame, universe_mask: pd.Series | None = None) -> pd.Series:
     """
@@ -65,16 +83,10 @@ def weight_cap(
     microcap_threshold: float | None = None,
 ) -> pd.Series:
     """
-    Pure cap-weight snapshot at a given rebalance date (default: first date in r).
-    - cap_weights: DataFrame indexed by dates, columns = same names as r.
-    - microcap_threshold: if set, names with cw < threshold get 0 weight, then renormalize.
+    Pure cap-weight snapshot at the last completed date unless explicitly supplied.
     """
-    cols = r.columns
-    date = rebalance_date if rebalance_date is not None else r.index[0]
-    cw = cap_weights.reindex(index=[date], method=None).iloc[0].reindex(cols).fillna(0.0)
-    if microcap_threshold is not None and microcap_threshold > 0:
-        cw = cw.where(cw >= microcap_threshold, 0.0)
-    return _normalize_series(cw)
+    return _normalize_series(_capitalisation(r, cap_weights, rebalance_date, microcap_threshold))
+
 
 def weight_ew(
     r: pd.DataFrame,
@@ -87,82 +99,63 @@ def weight_ew(
     """
     EW with cap-weight guardrails (your hybrid):
     1) Start from pure EW over current columns (or survivors after microcap filter).
-    2) If cap_weights provided:
-       - Exclude microcaps (cw < microcap_threshold) -> set to 0, renormalize.
-       - Cap EW by cw * max_cw_mult (L∞ tether around cap-weight), renormalize.
-    Notes:
-      - rebalance_date defaults to first date in r; pass the current date when rolling.
-      - cap_weights is expected to be a DF with same columns; missing -> 0.
+    2) Redistribute only among names with room under the cap multiple.
     """
-    cols = r.columns
-    ew = weight_equal(r)
-
     if cap_weights is None:
-        return ew
+        if max_cw_mult is not None or microcap_threshold is not None:
+            raise ValueError("Capitalisation constraints require cap weights")
+        return weight_equal(r)
+    cw = _capitalisation(r, cap_weights, rebalance_date, microcap_threshold)
+    if max_cw_mult is None:
+        return weight_equal(r, cw > 0)
+    if not np.isfinite(max_cw_mult) or max_cw_mult <= 0:
+        raise ValueError("Expected a positive cap multiple")
+    limits = cw * max_cw_mult
+    if limits.sum() < 1 - 1e-12:
+        raise ValueError("Infeasible capitalisation bounds")
+    weights = pd.Series(0., index=r.columns)
+    free = limits > 0
+    while free.any():
+        share = (1 - weights.sum()) / free.sum()
+        bound = free & (limits < share)
+        if not bound.any():
+            weights.loc[free] = share
+            break
+        weights.loc[bound] = limits[bound]
+        free &= ~bound
+    return weights
 
-    date = rebalance_date if rebalance_date is not None else r.index[0]
-    cw = cap_weights.reindex(index=[date], method=None).iloc[0].reindex(cols).fillna(0.0)
 
-    # Exclude microcaps first
-    if microcap_threshold is not None and microcap_threshold > 0:
-        keep = cw >= microcap_threshold
-        ew.loc[~keep] = 0.0
-        ew = _normalize_series(ew)
-
-    # Cap by multiple of cap weight
-    if max_cw_mult is not None and max_cw_mult > 0:
-        cap_vec = cw * float(max_cw_mult)
-        # elementwise min then renormalize
-        ew = pd.concat([ew, cap_vec], axis=1).min(axis=1)
-        ew = _normalize_series(ew)
-
-    return ew
-
-def weight_inverse_vol(
-    r: pd.DataFrame | None = None,
-    cov: np.ndarray | pd.DataFrame | None = None,
-    min_vol: float = 1e-12
-) -> pd.Series:
-    """
-    Inverse-volatility weights: w_i ∝ 1/σ_i, long-only normalized.
-    Provide cov (preferred, aligned to r.columns), or r to estimate cov = r.cov().
-    """
+def _risk_diagonal(r, cov, min_vol):
+    if not np.isfinite(min_vol) or min_vol <= 0:
+        raise ValueError("Expected a positive volatility floor")
     if cov is None:
         if r is None:
-            raise ValueError("Provide either cov or r to compute inverse-vol weights.")
+            raise ValueError("Provide returns or covariance")
         cov = r.cov()
-    if isinstance(cov, np.ndarray):
-        vols = np.sqrt(np.clip(np.diag(cov), min_vol, None))
-        idx = r.columns if r is not None else pd.RangeIndex(len(vols))
-        inv_vol = 1.0 / np.maximum(vols, min_vol)
-        return _normalize_series(pd.Series(inv_vol, index=idx))
+    if isinstance(cov, pd.DataFrame):
+        assets = cov.columns if r is None else r.columns
+        if (not cov.index.is_unique or not cov.columns.is_unique
+                or set(cov.index) != set(assets) or set(cov.columns) != set(assets)):
+            raise ValueError("Covariance labels must match assets")
+        cov = cov.loc[assets, assets].to_numpy()
     else:
-        vols = np.sqrt(np.clip(np.diag(cov.values), min_vol, None))
-        inv_vol = 1.0 / np.maximum(vols, min_vol)
-        return _normalize_series(pd.Series(inv_vol, index=cov.columns))
+        assets = r.columns if r is not None else pd.RangeIndex(len(cov))
+    if (cov.shape != (len(assets), len(assets)) or not np.isfinite(cov).all()
+            or (np.diag(cov) < 0).any()):
+        raise ValueError("Expected finite covariance with nonnegative variances")
+    return pd.Series(np.maximum(np.diag(cov), min_vol**2), index=assets)
 
-def weight_inverse_variance(
-    r: pd.DataFrame | None = None,
-    cov: np.ndarray | pd.DataFrame | None = None,
-    min_vol: float = 1e-12
-) -> pd.Series:
-    """
-    Inverse-variance weights: w_i ∝ 1/σ_i^2, long-only normalized.
-    Provide cov (preferred) or r (we use r.cov()).
-    """
-    if cov is None:
-        if r is None:
-            raise ValueError("Provide either cov or r to compute inverse-variance weights.")
-        cov = r.cov()
-    if isinstance(cov, np.ndarray):
-        vols2 = np.clip(np.diag(cov), min_vol**2, None)
-        inv_var = 1.0 / vols2
-        idx = r.columns if r is not None else pd.RangeIndex(len(inv_var))
-        return _normalize_series(pd.Series(inv_var, index=idx))
-    else:
-        vols2 = np.clip(np.diag(cov.values), min_vol**2, None)
-        inv_var = 1.0 / vols2
-        return _normalize_series(pd.Series(inv_var, index=cov.columns))
+
+def weight_inverse_vol(r=None, cov=None, min_vol=1e-12) -> pd.Series:
+    """Weights proportional to inverse volatility, using the supplied covariance if available."""
+    return _normalize_series(1 / np.sqrt(_risk_diagonal(r, cov, min_vol)))
+
+
+def weight_inverse_variance(r=None, cov=None, min_vol=1e-12) -> pd.Series:
+    """Weights proportional to inverse variance."""
+    return _normalize_series(1 / _risk_diagonal(r, cov, min_vol))
+
 
 def weight_beta_parity(
     betas: pd.Series | np.ndarray,
@@ -172,19 +165,17 @@ def weight_beta_parity(
     """
     Beta-parity (equal Treynor contribution proxy): w_i ∝ 1/β_i, long-only normalized.
     - betas: per-asset beta vs chosen benchmark (same order as columns).
-    - clip min_beta to avoid blow-ups; negatives get clipped to 0 (no shorting).
+    Only positive betas are eligible for this long-only rule.
     """
     if isinstance(betas, pd.Series):
-        inv_beta = 1.0 / np.clip(betas.values, min_beta, None)
-        w = pd.Series(inv_beta, index=betas.index)
+        values = betas if columns is None else betas.reindex(columns)
     else:
-        if columns is None:
-            columns = pd.RangeIndex(len(betas))
-        inv_beta = 1.0 / np.clip(np.asarray(betas, dtype=float), min_beta, None)
-        w = pd.Series(inv_beta, index=columns)
-    return _normalize_series(w)
+        values = pd.Series(betas, index=columns, dtype=float)
+    if not np.isfinite(values).all() or not np.isfinite(min_beta) or min_beta <= 0:
+        raise ValueError("Invalid beta input")
+    return _normalize_series((1 / values.clip(lower=min_beta)).where(values > 0, 0.))
 
-# --- Dispatcher for classical schemes ---
+
 def get_weights(
     name: str,
     r: pd.DataFrame = None,

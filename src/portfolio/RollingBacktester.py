@@ -25,344 +25,288 @@ import pandas as pd
 from dataclasses import dataclass
 from typing import Optional
 from src.estimators.AgnosticOptimizer import AgnosticOptimizer
-from src.estimators.CovarianceEstimator import CovarianceEstimator
+from copy import deepcopy
+import logging
+from src.estimators.CovarianceEstimator import _covariance_array
+from src.estimators.MVO_inputs_utils import estimation_covariance
+from src.portfolio import weights_schemes as rules
 from src.portfolio.core import compute_enc, compute_enbc
 
 @dataclass
 class BacktestResult:
-	"""
-	Container for backtest results for a single estimator.
-	"""
-	weights: pd.DataFrame   # rows=rebalance_date, cols=assets
-	returns: pd.Series      # index=pnl_date
-	turnover: pd.Series     # index=rebalance_date
-	vol: pd.Series          # index=pnl_date
-	enc: pd.Series          # index=rebalance_date
-	enbc: pd.Series         # index=rebalance_date
-	covariances: dict       # {rebalance_date: pd.DataFrame}
-	betas: dict            # {rebalance_date: pd.DataFrame}
-	meta: dict              # config snapshot
+    """
+    Container for backtest results for a single estimator.
+    """
+    weights: pd.DataFrame   # rows=rebalance_date, cols=assets
+    returns: pd.Series      # index=pnl_date
+    turnover: pd.Series     # index=rebalance_date
+    vol: pd.Series          # index=pnl_date
+    enc: pd.Series          # index=rebalance_date
+    enbc: pd.Series         # index=rebalance_date
+    covariances: dict       # {rebalance_date: pd.DataFrame}
+    betas: dict            # {rebalance_date: pd.DataFrame}
+    meta: dict              # config snapshot
+    monthly_returns: Optional[pd.Series] = None
+    ex_ante_vol: Optional[pd.Series] = None
+    realised_vol: float = np.nan  # monthly sample standard deviation
+    wealth: Optional[pd.Series] = None  # per unit invested
 
 
 class RollingBacktester:
-	"""
-	Rolling window backtester for portfolio optimization using multiple covariance estimators.
+    """
+    Rolling window backtester for portfolio optimization using multiple covariance estimators.
 
-	Parameters
-	----------
-	MVO_er : pd.DataFrame
-		Realized returns (index: dates, columns: assets) used for backtesting.
-	factors_monthly : pd.DataFrame
-		Monthly factor data (index: dates, columns: factors).
-	factor_names : list
-		List of factor names to use.
-	estimators : list
-		List of covariance estimator names.
-	rolling_window : int
-		Number of periods in training window.
-	step_size : int
-		Number of periods in test window.
-	oos_start_date : str or pd.Timestamp
-		Out-of-sample start date.
-	estimation_covariance : callable
-		Function to estimate covariance matrices.
-	tiny_weight_atol : float, optional
-		Threshold for zeroing tiny weights.
-	enforce_sum_to_one : bool, optional
-		Whether to normalize weights to sum to one.
-	"""
+    Parameters
+    ----------
+    MVO_er : pd.DataFrame
+        Monthly estimation returns. With one input these also fund the investment.
+    investment_returns : pd.DataFrame, optional
+        Supply total returns here when MVO_er contains excess returns.
+    covariance_dict : dict, optional
+        Keys are first holding months. Matrices must be known before that month.
+        Supply attrs["as_of"] to check timing. Otherwise availability is caller attested.
+        Missing dates raise unless covariance_fallback=True.
+    factors_monthly : pd.DataFrame
+        Monthly factor data (index: dates, columns: factors).
+    factor_names : list
+        List of factor names to use.
+    estimator : str
+        One estimator per run. The _CV aliases use configured penalties.
+    rolling_window : int
+        Number of periods in training window.
+    step_size : int
+        Number of periods in test window.
+    oos_start_date : str or pd.Timestamp
+        Out-of-sample start date.
+    tiny_weight_atol : float, optional
+        Threshold for zeroing tiny weights.
+    enforce_sum_to_one : bool, optional
+        Whether to normalize weights to sum to one.
+    """
 
-	def __init__(self, MVO_er, factors_monthly, factor_names, estimator, rolling_window, step_size,
-				 oos_start_date,
-				 tiny_weight_atol=1e-6, enforce_sum_to_one=True, aprior: Optional[str] = None,
-				 custom_overrides: Optional[dict] = None,
-				 weight_scheme: Optional[callable] = None,
-				 weight_scheme_kwargs: Optional[dict] = None,
-				 covariance_dict: Optional[dict] = None,
-				 shrinkage_intensity: float = 0.2,
-				 shrink_target: str = 'Constant_Correlation',
-				 n_components: int = 5):
-		self.MVO_er = MVO_er
-		self.factors_monthly = factors_monthly
-		self.factor_names = factor_names
-		self.estimator = estimator
-		self.rolling_window = rolling_window
-		self.step_size = step_size
-		self.oos_start_date = oos_start_date
-		self.tiny_weight_atol = tiny_weight_atol
-		self.enforce_sum_to_one = enforce_sum_to_one
-		self.aprior = aprior
-		self.custom_overrides = custom_overrides
-		self.weight_scheme = weight_scheme
-		self.weight_scheme_kwargs = weight_scheme_kwargs or {}
-		self.covariance_dict = covariance_dict or {}
-		self.shrinkage_intensity = shrinkage_intensity
-		self.shrink_target = shrink_target
-		self.n_components = n_components
+    def __init__(self, MVO_er, factors_monthly, factor_names, estimator, rolling_window, step_size,
+                 oos_start_date,
+                 tiny_weight_atol=1e-6, enforce_sum_to_one=True, aprior: Optional[str] = None,
+                 custom_overrides: Optional[dict] = None,
+                 weight_scheme: Optional[callable] = None,
+                 weight_scheme_kwargs: Optional[dict] = None,
+                 covariance_dict: Optional[dict] = None,
+                 shrinkage_intensity: float = 0.2,
+                 shrink_target: str = 'Constant_Correlation',
+                 n_components: int = 5, *, investment_returns=None,
+                 covariance_fallback=False, market_factor="Mkt-RF"):
+        self.MVO_er = MVO_er
+        self.factors_monthly = factors_monthly
+        self.factor_names = list(factor_names)
+        self.estimator = estimator
+        self.rolling_window = rolling_window
+        self.step_size = step_size
+        self.oos_start_date = oos_start_date
+        self.tiny_weight_atol = tiny_weight_atol
+        self.enforce_sum_to_one = enforce_sum_to_one
+        self.aprior = aprior
+        self.custom_overrides = custom_overrides
+        self.weight_scheme = weight_scheme
+        self.weight_scheme_kwargs = weight_scheme_kwargs or {}
+        self.covariance_dict = covariance_dict
+        self.shrinkage_intensity = shrinkage_intensity
+        self.shrink_target = shrink_target
+        self.n_components = n_components
 
-		# Stores: single estimator only
-		self.weights_store = {}       # {estimator: {rebalance_date: pd.Series(weights)}}
-		self.rets_store = {}          # {estimator: {pnl_date: float}}
-		self.turnover_store = {}      # {estimator: {rebalance_date: float}}
-		self.block_path_store = {}    # {estimator: {pnl_date: float}}
-		self.vol_store = {}           # {estimator: {pnl_date: float}}
-		self.enc_store = {}           # {estimator: {rebalance_date: float}}
-		self.enbc_store = {}          # {estimator: {rebalance_date: float}}
-		self.cov_store = {}           # {estimator: {rebalance_date: pd.DataFrame}}
-		self.betas_store = {}         # {estimator: {rebalance_date: pd.DataFrame}}
+        self.investment_returns = investment_returns
+        self.covariance_fallback = covariance_fallback
+        self.market_factor = market_factor
+        self._result = self._empty_result()
 
-		# Drift-aware turnover
-		self.last_block_asset_ret = {self.estimator: None}
-		self.prev_rebalance_date = {self.estimator: None}
+    _aliases = {"Ridge": "Ridge_CV", "LASSO": "LASSO_CV", "ElasticNet": "ElasticNet_CV"}
+    _objectives = {"gmv": "global_min_variance",
+                   "diversification_ratio": "maximize_diversification_ratio",
+                   "equal_risk_contributions": "equal_risk_contributions",
+                   "beta_risk_ratio": "maximize_beta_risk_ratio"}
 
+    def _empty_result(self):
+        meta = dict(oos_start=self.oos_start_date, rolling_window=self.rolling_window,
+                    step_size=self.step_size, estimator=self.estimator,
+                    factor_names=list(self.factor_names), tiny_weight_atol=self.tiny_weight_atol,
+                    enforce_sum_to_one=self.enforce_sum_to_one, aprior=self.aprior,
+                    weight_scheme=getattr(self.weight_scheme, "__name__", None),
+                    weight_scheme_kwargs=deepcopy(self.weight_scheme_kwargs),
+                    custom_overrides=deepcopy(self.custom_overrides),
+                    n_components=self.n_components, shrinkage_intensity=self.shrinkage_intensity,
+                    shrink_target=self.shrink_target, market_factor=self.market_factor,
+                    investment_source="separate" if self.investment_returns is not None else "MVO_er",
+                    covariance_fallback=self.covariance_fallback, sources={}, excluded_dates=[])
+        return BacktestResult(
+            weights=pd.DataFrame(), returns=pd.Series(dtype=float), turnover=pd.Series(dtype=float),
+            vol=pd.Series(dtype=float), enc=pd.Series(dtype=float), enbc=pd.Series(dtype=float),
+            covariances={}, betas={}, meta=meta, monthly_returns=pd.Series(dtype=float),
+            ex_ante_vol=pd.Series(dtype=float), wealth=pd.Series(dtype=float))
 
-	def run_backtest(self, log_path: Optional[str] = None, verbose: bool = False):
-		"""
-		Run the rolling window backtest and populate result stores.
-		If log_path is provided, logs progress to the specified file.
-		If verbose is False, suppress logging output.
-		"""
-		import logging
-		allowed_estimators = [
-			'Sample', 'OLS', 'Ridge', 'Ridge_CV', 'LASSO', 'LASSO_CV', 'ElasticNet', 'ElasticNet_CV',
-			'PCA', 'Scaled_Identity', 'Constant_Correlation', 'Shrinkage'
-		]
-		if self.estimator not in allowed_estimators:
-			raise ValueError(f"Estimator '{self.estimator}' not implemented. Allowed: {allowed_estimators}")
+    def _inputs(self):
+        r = self.MVO_er
+        if any(not isinstance(i, (int, np.integer)) or isinstance(i, bool) or i < m
+               for i, m in [(self.rolling_window, 2), (self.step_size, 1)]):
+            raise ValueError("Expected a training window of at least two and a positive step")
+        if not np.isfinite(self.tiny_weight_atol) or self.tiny_weight_atol < 0:
+            raise ValueError("Invalid weight tolerance")
+        if self.weight_scheme is not None and not callable(self.weight_scheme):
+            raise ValueError("Weight scheme must be callable")
+        if self.weight_scheme is None and self.weight_scheme_kwargs:
+            raise ValueError("Weight scheme arguments require an explicit rule")
+        if self.aprior is not None and (self.weight_scheme is not None or self.aprior not in self._objectives):
+            raise ValueError("Choose a single supported objective or weight scheme")
+        if self.estimator not in {"Sample", "OLS", "PCA", "Scaled_Identity",
+                                   "Constant_Correlation", "Shrinkage", *self._aliases,
+                                   *self._aliases.values()}:
+            raise ValueError("Unknown covariance estimator")
+        if not isinstance(r.index, pd.DatetimeIndex) or not r.columns.is_unique or r.index.hasnans:
+            raise ValueError("Expected dated returns with unique assets")
+        months = r.index.to_period("M")
+        if not months.equals(pd.period_range(months[0], months[-1], freq="M")):
+            raise ValueError("Expected consecutive monthly returns in chronological order")
+        date = pd.Timestamp(self.oos_start_date)
+        if date not in r.index or r.index.get_loc(date) < self.rolling_window:
+            raise ValueError("Start date must be present and follow a complete training window")
+        start = r.index.get_loc(date)
+        stop = start + ((len(r) - start) // self.step_size) * self.step_size
+        if stop == start:
+            raise ValueError("No complete holding period")
+        actual = r if self.investment_returns is None else self.investment_returns
+        if (not actual.index.is_unique or not actual.columns.is_unique
+                or set(actual.columns) != set(r.columns)):
+            raise ValueError("Investment returns must cover the estimation assets")
+        actual = actual.reindex(index=r.index[start:stop], columns=r.columns)
+        if not np.isfinite(actual.values).all() or (actual < -1).any().any():
+            raise ValueError("Missing or invalid total returns")
+        if len(self.factor_names):
+            factors = self.factors_monthly
+            if (factors is None or not factors.index.is_unique or not factors.columns.is_unique
+                    or len(set(self.factor_names)) != len(self.factor_names)
+                    or not set(self.factor_names).issubset(factors.columns)):
+                raise ValueError("Expected unique and available factors")
+            factors = factors.reindex(index=r.index, columns=self.factor_names)
+        else:
+            factors = pd.DataFrame(index=r.index)
+        return start, stop, actual, factors
 
-		# Set up logging
-		logger = logging.getLogger("RollingBacktester")
-		if verbose:
-			logger.setLevel(logging.INFO)
-			if log_path:
-				handler = logging.FileHandler(log_path)
-				handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
-				if not logger.hasHandlers():
-					logger.addHandler(handler)
-			else:
-				handler = logging.StreamHandler()
-				handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
-				if not logger.hasHandlers():
-					logger.addHandler(handler)
-		else:
-			logger.setLevel(logging.WARNING)
+    def _estimate(self, date, train, factors):
+        if self.covariance_dict is not None and date in self.covariance_dict:
+            cov = self.covariance_dict[date]
+            if not isinstance(cov, pd.DataFrame) or not cov.index.isin(train.columns).all():
+                raise ValueError("Expected labelled covariance for known assets")
+            as_of = cov.attrs.get("as_of")
+            if as_of is not None and not pd.Timestamp(as_of) <= train.index[-1]:
+                raise ValueError("Covariance was unavailable at training end")
+            _covariance_array(cov)
+            return cov.loc[cov.index, cov.index], None, ("supplied", as_of)
+        if self.covariance_dict is not None and not self.covariance_fallback:
+            raise ValueError(f"No supplied covariance for {date}")
+        name = self._aliases.get(self.estimator, self.estimator)
+        matrices, coefficients = estimation_covariance(
+            train_df=train, train_factor_df=factors, estimators=[name], get_coeffs=True,
+            custom_overrides=self.custom_overrides, n_components=self.n_components,
+            shrinkage_intensity=self.shrinkage_intensity, shrink_target=self.shrink_target)
+        return matrices[name], coefficients.get(name), ("estimated", train.index[-1])
 
-		# Guard for empty input
-		if self.MVO_er.empty or self.MVO_er.index.empty:
-			logger.warning("Input returns DataFrame is empty. Exiting backtest.")
-			return
+    def _allocate(self, train, factors, cov, betas):
+        assets = cov.index
+        train = train.loc[:, assets]
+        scheme = self.weight_scheme
+        kwargs = self.weight_scheme_kwargs.copy()
+        if scheme is rules.weight_cap and kwargs.get("cap_weights") is None:
+            raise ValueError("Capitalisation weights required")
+        if scheme in (rules.weight_cap, rules.weight_ew) and kwargs.get("cap_weights") is not None:
+            kwargs["cap_weights"] = kwargs["cap_weights"].loc[lambda x: x.index <= train.index[-1]]
+        if scheme in (rules.weight_inverse_vol, rules.weight_inverse_variance):
+            kwargs["cov"] = cov
+        if scheme is rules.weight_beta_parity or self.aprior == "beta_risk_ratio":
+            market = self.market_factor
+            if "betas" in kwargs:
+                b = kwargs.pop("betas")
+                if isinstance(b, pd.DataFrame):
+                    if not b.index.is_unique or train.index[-1] not in b.index:
+                        raise ValueError("Missing pre-trade betas")
+                    b = b.loc[train.index[-1]]
+            elif betas is not None and market in betas:
+                b = betas.loc[assets, market]
+            else:
+                b = AgnosticOptimizer(cov, returns_df=train, factors_df=factors,
+                                      market_factor_name=market).betas
+        if scheme is rules.weight_beta_parity:
+            w = scheme(b, columns=assets, **kwargs)
+        elif scheme is not None:
+            w = scheme(train, **kwargs)
+        else:
+            opt = AgnosticOptimizer(cov, betas=b if self.aprior == "beta_risk_ratio" else None)
+            w = pd.Series(getattr(opt, self._objectives[self.aprior or "gmv"])(), index=assets)
+        if not isinstance(w, pd.Series) or not w.index.is_unique or set(w.index) != set(assets):
+            raise ValueError("Expected one weight per eligible asset")
+        w = w.reindex(assets).astype(float)
+        if not np.isfinite(w).all() or (w < -1e-10).any():
+            raise ValueError("Expected finite long-only weights")
+        w = w.clip(lower=0.)
+        if scheme is None:
+            w[w.abs() <= self.tiny_weight_atol] = 0.
+        if self.enforce_sum_to_one and w.sum() > 0:
+            w /= w.sum()
+        if not np.isclose(w.sum(), 1., rtol=0, atol=1e-9):
+            raise ValueError("Portfolio must be fully invested")
+        return w
 
-		start_idx = self.MVO_er.index.get_loc(pd.to_datetime(self.oos_start_date))
-		start_t = max(start_idx, self.rolling_window)
+    def run_backtest(self, log_path: Optional[str] = None, verbose: bool = False):
+        """Start independently. Publish a result only after all complete blocks succeed."""
+        self._result = self._empty_result()
+        r = self.MVO_er
+        if r.empty:
+            return
+        start, stop, actual, factors = self._inputs()
+        result = self._empty_result()
+        result.meta["excluded_dates"] = list(r.index[stop:])
+        weights, monthly, previous = {}, {}, None
+        for t in range(start, stop, self.step_size):
+            date = r.index[t]
+            train = r.iloc[t-self.rolling_window:t].copy()
+            x = factors.loc[train.index].copy()
+            if not np.isfinite(train.values).all() or not np.isfinite(x.values).all():
+                raise ValueError("Missing calibration observations")
+            cov, betas, source = self._estimate(date, train, x)
+            w = self._allocate(train, x, cov, betas)
+            result.meta["sources"][date] = source
+            result.covariances[date] = cov.copy()
+            if betas is not None:
+                result.betas[date] = betas.copy()
+            result.enc.loc[date] = compute_enc(w)
+            result.enbc.loc[date] = compute_enbc(w, cov)
+            result.ex_ante_vol.loc[date] = np.sqrt(max(0., w @ cov @ w))
+            target = w.reindex(r.columns, fill_value=0.)
+            weights[date] = target
+            result.turnover.loc[date] = np.nan if previous is None else (target - previous).abs().sum()/2
 
-		for t in range(start_t, len(self.MVO_er) - self.step_size + 1):
-			# Dates
-			train_start = self.MVO_er.index[t - self.rolling_window]
-			train_end = self.MVO_er.index[t - 1]
-			rebalance_date = self.MVO_er.index[t]
-			test_window_ix = slice(t, t + self.step_size)
-			test_window_idx = self.MVO_er.index[test_window_ix]
-			pnl_date = test_window_idx[-1]
+            # One unit invested at rebalance. Quantities stay fixed until the next trade.
+            block = actual.loc[r.index[t:t+self.step_size]]
+            holdings = (1 + block).cumprod().mul(target, axis=1)
+            values = holdings.sum(axis=1)
+            if not np.isfinite(values).all() or (values <= 0).any():
+                raise ValueError("Cannot continue with nonpositive or nonfinite portfolio wealth")
+            path = values / values.shift(1, fill_value=1.) - 1
+            monthly.update(path.to_dict())
+            end = block.index[-1]
+            result.returns.loc[end] = values.iloc[-1] - 1
+            result.vol.loc[end] = path.std(ddof=1) if len(path) > 1 else np.nan
+            previous = holdings.iloc[-1] / values.iloc[-1]
+            if verbose:
+                message = f"{date}: {self.estimator}, return through {end}: {values.iloc[-1]-1:.6f}"
+                if log_path:
+                    with open(log_path, "a") as log:
+                        print(message, file=log)
+                else:
+                    logging.getLogger(__name__).info(message)
+        result.weights = pd.DataFrame.from_dict(weights, orient="index")
+        result.monthly_returns = pd.Series(monthly)
+        result.wealth = (1 + result.monthly_returns).cumprod()
+        result.realised_vol = result.monthly_returns.std(ddof=1)
+        self._result = result
 
-			# Progress logging
-			progress = t + 1 - start_t
-			total = len(self.MVO_er) - self.step_size + 1 - start_t
-			logger.info(f"Rebalancing at {rebalance_date} ({progress}/{total})")
-
-			# Slices
-			train_er = self.MVO_er.iloc[t - self.rolling_window : t].copy()
-			test_er = self.MVO_er.iloc[test_window_ix].copy()
-			if len(self.factor_names):
-				train_factors = self.factors_monthly.iloc[t - self.rolling_window : t][self.factor_names]
-				test_factors = self.factors_monthly.iloc[test_window_ix][self.factor_names]
-			else:
-				train_factors = pd.DataFrame(index=train_er.index)
-				test_factors = pd.DataFrame(index=test_er.index)
-
-			# --- Covariance Estimation via estimation_covariance() ---
-			
-			if rebalance_date in self.covariance_dict:
-				cov_matrix = self.covariance_dict[rebalance_date]
-				betas = None  # Assume no betas provided in this case
-			
-			else:
-				from src.estimators.MVO_inputs_utils import estimation_covariance
-				
-				# Map estimator names for consistency with estimation_covariance API
-				estimator_map = {
-					'Ridge': 'Ridge_CV',
-					'LASSO': 'LASSO_CV',
-					'ElasticNet': 'ElasticNet_CV'
-				}
-				estimator_name = estimator_map.get(self.estimator, self.estimator)
-				
-				# Call unified estimation function
-				cov_matrices, betas_results = estimation_covariance(
-					train_df=train_er,
-					train_factor_df=train_factors,
-					estimators=[estimator_name],
-					get_coeffs=True,
-					custom_overrides=self.custom_overrides,
-					n_components=self.n_components,
-					shrinkage_intensity=self.shrinkage_intensity,
-					shrink_target=self.shrink_target
-				)
-				
-				cov_matrix = cov_matrices[estimator_name]
-				betas = betas_results.get(estimator_name) if betas_results else None
-
-			# Store covariance and betas if applicable
-
-			# Alignment: intersect assets
-			assets = (
-				train_er.columns
-				.intersection(test_er.columns)
-				.intersection(cov_matrix.index)
-				.intersection(cov_matrix.columns)
-			)
-			if len(assets) == 0:
-				self.rets_store[self.estimator][pnl_date] = np.nan
-				self.block_path_store[self.estimator][pnl_date] = np.nan
-				self.vol_store[self.estimator][pnl_date] = np.nan
-				self.turnover_store[self.estimator][rebalance_date] = np.nan
-				continue
-
-			train_er_a = train_er[assets]
-			test_er_a = test_er[assets]
-			cov_matrix_a = cov_matrix.loc[assets, assets]
-
-			assert cov_matrix_a.index.equals(cov_matrix_a.columns), "Covariance matrix must be square with matching index and columns."
-
-			# --- Weight Scheme or MVO Step ---
-			if self.weight_scheme is not None:
-				# Use explicit weight scheme callable
-				w = self.weight_scheme(train_er_a, **self.weight_scheme_kwargs)
-				# Ensure weights are aligned and normalized
-				w = w.reindex(assets).fillna(0.0)
-				if self.enforce_sum_to_one:
-					s = w.sum()
-					if not np.isclose(s, 0.0):
-						w = w / s
-					assert np.isclose(w.sum(), 1.0, atol=1e-6), "Weights do not sum to 1 after normalization."
-			else:
-				optimizer_args = {}
-				if self.aprior == 'beta_risk_ratio':
-					if betas is not None:
-						# if betas is a DataFrame (factor model), select the market column
-						if isinstance(betas, pd.DataFrame):
-							market_col = 'Mkt-RF'  # or your market factor name
-							optimizer_args['betas'] = betas.loc[assets, market_col].values
-						else:
-							optimizer_args['betas'] = betas.loc[assets].values
-					else:
-						optimizer_args['returns_df'] = train_er_a
-						optimizer_args['factors_df'] = train_factors
-						optimizer_args['market_factor_name'] = self.factor_names[0] if self.factor_names else None	
-				optimizer = AgnosticOptimizer(cov_matrix_a, **optimizer_args)
-				if self.aprior is None or self.aprior == 'gmv':
-					w_vec = optimizer.global_min_variance()
-				elif self.aprior == 'diversification_ratio':
-					w_vec = optimizer.maximize_diversification_ratio()
-				elif self.aprior == 'equal_risk_contributions':
-					w_vec = optimizer.equal_risk_contributions()
-				elif self.aprior == 'beta_risk_ratio':
-					try:
-						w_vec = optimizer.maximize_beta_risk_ratio()
-					except Exception as e:
-						raise RuntimeError(f"AgnosticOptimizer requires betas or factors for beta_risk_ratio: {e}")
-				else:
-					raise ValueError(f"Unknown aprior '{self.aprior}'. Allowed: None, 'gmv', 'diversification_ratio', 'equal_risk_contributions', 'beta_risk_ratio'.")
-				w = pd.Series(np.asarray(w_vec).reshape(-1), index=assets)
-
-				w[np.isclose(w.values, 0.0, atol=self.tiny_weight_atol)] = 0.0
-				if self.enforce_sum_to_one:
-					s = w.sum()
-					if not np.isclose(s, 0.0):
-						w = w / s
-					assert np.isclose(w.sum(), 1.0, atol=1e-6), "Weights do not sum to 1 after normalization."
-
-			# Store weights and diagnostics
-			if self.estimator not in self.weights_store:
-				self.weights_store[self.estimator] = {}
-				self.rets_store[self.estimator] = {}
-				self.turnover_store[self.estimator] = {}
-				self.block_path_store[self.estimator] = {}
-				self.vol_store[self.estimator] = {}
-				self.enc_store[self.estimator] = {}
-				self.enbc_store[self.estimator] = {}
-				self.cov_store[self.estimator] = {}
-				self.betas_store[self.estimator] = {}
-
-			self.weights_store[self.estimator][rebalance_date] = w
-			self.cov_store[self.estimator][rebalance_date] = cov_matrix_a.copy()
-			if betas is not None:
-				self.betas_store[self.estimator][rebalance_date] = betas.loc[assets].copy()
-
-			# Calculate ENC and ENBC
-			
-			enc_val = compute_enc(w)
-			enbc_val = compute_enbc(w, cov_matrix_a)
-			self.enc_store[self.estimator][rebalance_date] = enc_val
-			self.enbc_store[self.estimator][rebalance_date] = enbc_val
-
-			assert test_er_a.columns.equals(w.index), "Test returns columns must match weight index."
-
-			port_step_ret = (test_er_a @ w).astype(float)
-			port_step_ret_vals = port_step_ret.to_numpy()
-
-			block_total = float(np.prod(1.0 + port_step_ret_vals) - 1.0)
-
-			self.rets_store[self.estimator][pnl_date] = block_total
-			self.block_path_store[self.estimator][pnl_date] = block_total
-
-			if len(port_step_ret_vals) > 1:
-				vol_val = float(np.std(port_step_ret_vals, ddof=1))
-			else:
-				vol_val = np.nan
-			self.vol_store[self.estimator][pnl_date] = vol_val
-
-			prev_date = self.prev_rebalance_date[self.estimator]
-			if prev_date is None or self.last_block_asset_ret[self.estimator] is None:
-				turnover_val = np.nan
-			else:
-				r_prev_block = self.last_block_asset_ret[self.estimator].reindex(assets).fillna(0.0).to_numpy()
-				w_prev = self.weights_store[self.estimator][prev_date].reindex(assets).fillna(0.0).to_numpy()
-				numer = w_prev * (1.0 + r_prev_block)
-				denom = float(numer.sum()) if not np.isclose(numer.sum(), 0.0) else 1.0
-				w_tilde = numer / denom
-				turnover_val = 0.5 * float(np.abs(w.values - w_tilde).sum())
-
-			self.turnover_store[self.estimator][rebalance_date] = turnover_val
-
-			if self.step_size == 1:
-				block_asset_ret = test_er_a.iloc[-1]
-			else:
-				block_asset_ret = test_er_a.add(1.0).prod(axis=0) - 1.0
-			self.last_block_asset_ret[self.estimator] = block_asset_ret.astype(float)
-
-			self.prev_rebalance_date[self.estimator] = rebalance_date
-
-
-	def get_results(self):
-		"""
-		Return a BacktestResult object for the single estimator.
-		"""
-		config_snapshot = {
-			'oos_start': self.oos_start_date,
-			'rolling_window': self.rolling_window,
-			'step_size': self.step_size,
-			'estimator': self.estimator,
-			'factor_names': self.factor_names,
-			'tiny_weight_atol': self.tiny_weight_atol,
-			'enforce_sum_to_one': self.enforce_sum_to_one
-		}
-		weights = pd.DataFrame(self.weights_store.get(self.estimator, {})).T.sort_index()
-		returns = pd.Series(self.rets_store.get(self.estimator, {})).sort_index()
-		turnover = pd.Series(self.turnover_store.get(self.estimator, {})).sort_index()
-		vol = pd.Series(self.vol_store.get(self.estimator, {})).sort_index()
-		enc = pd.Series(self.enc_store.get(self.estimator, {})).sort_index()
-		enbc = pd.Series(self.enbc_store.get(self.estimator, {})).sort_index()
-		covariances = self.cov_store.get(self.estimator, {}).copy()
-		betas = self.betas_store.get(self.estimator, {}).copy()
-		meta = config_snapshot.copy()
-		return BacktestResult(weights, returns, turnover, vol, enc, enbc, covariances, betas, meta)
+    def get_results(self):
+        """Return block results and the underlying monthly wealth path."""
+        return deepcopy(self._result)

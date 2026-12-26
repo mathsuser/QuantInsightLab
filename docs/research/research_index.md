@@ -31,11 +31,15 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 **Q10 · Does a fitted model hold up on later observations?** Read the [S&P 100 example](../../notebooks/portfolio/SP100_Regression.ipynb) with the [data split](../../scripts/MVO/data_split.py) and [parameter selection](../../scripts/MVO/hyperparameter_tuning_regression.py). The [worked guide](../rolling_regression.md) separates the S&P 100 explanatory holdout from the XLK penalty search and traces the timing of each observation.
 
-**Q11 · How would a portfolio have evolved if the weights were recalculated over time?** Trace a rebalance through the [rolling backtester](../../src/portfolio/RollingBacktester.py), [weighting schemes](../../src/portfolio/weights_schemes.py) and [tests](../../tests/portfolio/test_rolling_backtester.py). Depending on the scheme, this brings together returns from Q04, allocation rules from Q06–Q07 and estimates from Q08–Q10. There is no dedicated rolling backtester notebook in this inventory.
+**Q11 · How would a portfolio have evolved if the weights were recalculated over time?** Trace a rebalance through the [rolling backtester](../../src/portfolio/RollingBacktester.py), [weighting schemes](../../src/portfolio/weights_schemes.py) and [tests](../../tests/portfolio/test_rolling_backtester.py). Depending on the scheme, this brings together returns from Q04, allocation rules from Q06–Q07 and estimates from Q08–Q10. Read the [worked guide](../rolling_backtesting.md) and run the [rolling notebook](../../notebooks/portfolio/Rolling_Backtester.ipynb).
 
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q11 offline verification
+
+Run the [offline selection](#offline-test-selection) and execute the rolling notebook in order using the project kernel. It reads returns.pkl and fama_french_factors.pkl from the [saved XLK sample](../../data/mvo_data/XLK_monthly_20251029/). All 47 portfolio checks and all nine code cells passed. The full offline selection passed 464 tests with 16 deselected. The monthly sample minimum-variance result agrees with [Q08](../covariance_estimation.md) at $365.76 per $100 through July 2025. Compare frequencies through June 2025 to keep the same end date.
 
 ## Q10 offline verification
 

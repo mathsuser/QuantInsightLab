@@ -9,6 +9,9 @@ Aspiring quants, finance students, and advanced retail investors seeking a princ
 ## 📚 Contents
 
 ### 🟢 Core
+
+- [What happens between two rebalancing dates?](../../docs/rolling_backtesting.md) — follow the holdings from one trade to the next in the [rolling backtest](../../notebooks/portfolio/Rolling_Backtester.ipynb).
+
 - [📘 Classical Mean-Variance Optimization](./mean_var_core.md)  
   The foundational Markowitz framework, including assumptions, math, and implementation for strategic asset allocation.
 

@@ -8,10 +8,11 @@ from src.portfolio.RollingBacktester import RollingBacktester
 from src.portfolio.weights_schemes import weight_equal
 
 def make_synthetic_data(n_dates=100, n_assets=5):
+    rng = np.random.default_rng(110)
     dates = pd.date_range('2020-01-01', periods=n_dates, freq='ME')
     assets = [f'A{i}' for i in range(n_assets)]
-    returns = pd.DataFrame(np.random.randn(n_dates, n_assets) * 0.01, index=dates, columns=assets)
-    factors = pd.DataFrame(np.random.randn(n_dates, 2), index=dates, columns=['F1', 'F2'])
+    returns = pd.DataFrame(rng.standard_normal((n_dates, n_assets)) * 0.01, index=dates, columns=assets)
+    factors = pd.DataFrame(rng.standard_normal((n_dates, 2)), index=dates, columns=['F1', 'F2'])
     return returns, factors
 
 def test_equal_weight_scheme():
