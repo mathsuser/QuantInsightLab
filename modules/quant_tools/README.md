@@ -6,6 +6,10 @@ Provide a concise and practical summary of mathematical and statistical tools (i
 ## 👥 Audience
 Researchers, quantitative analysts, and advanced students seeking reusable building blocks for quantitative finance and data science.
 
+## Regression studies
+
+Read the [regression diagnostics](model_validation.md), then follow the [rolling regression and global tuning examples](../../docs/rolling_regression.md).
+
 ## 📚 Contents (planned)
 - Core statistics and risk metrics (mean, variance, higher moments, drawdown, etc.)
 - Probability distributions and simulation utilities

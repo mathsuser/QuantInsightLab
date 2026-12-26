@@ -1,199 +1,134 @@
-"""
-Later the preset is also an input to the script. 
-"""
-
-from tqdm import tqdm
-import logging
-
-logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
-
+"""Replay the historical XLK research grid offline, without replacing stored results."""
 import argparse
-import pandas as pd
-import numpy as np
-import os
-import sys
-from pathlib import Path
-import warnings
-warnings.filterwarnings('ignore')
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import subprocess
 import json
+from pathlib import Path
+import sys
+import time
+import warnings
+from sklearn.exceptions import ConvergenceWarning
 
-# Add src directory to sys.path for module imports
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+import numpy as np
+import pandas as pd
+from sklearn.base import clone
+from sklearn.model_selection import ParameterGrid
 
-PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR,  "../.."))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-# get current working directory
-sys.path.append(os.getcwd())  
-
-from src.estimators.returns_estimators.Regression_models import (ModelParams, CVParams, RegressionModel, ModelType, RegressionConfig)
-from src.estimators.helpers import MarketRegime
+from scripts.MVO.data_split import DATA, split_snapshot
+from src.estimators.returns_estimators.Regression_models import ModelType, RegressionModel
 from src.estimators.returns_estimators.config_factory import RegressionConfigFactory
 
-# Set the hyperparameter tuning preset
-regression_config, model_params, cv_params = RegressionConfigFactory.get_configs_for_analysis(preset="research")
+
+# RF is deliberately retained as a regressor to reproduce the archived study.
+FACTORS = ["Mkt-RF", "SMB", "HML", "RMW", "CMA", "RF"]
+MODELS = {"ridge": ModelType.RIDGE, "lasso": ModelType.LASSO,
+          "elastic_net": ModelType.ELASTIC_NET}
 
 
-# Initialise models 
-ridge_model = RegressionModel(model_type=ModelType.RIDGE, config=regression_config)
-lasso_model = RegressionModel(model_type=ModelType.LASSO, config=regression_config)
-elastic_net_model = RegressionModel(model_type=ModelType.ELASTIC_NET, config=regression_config)
-
-models = {
-    "ridge": ridge_model,
-    "lasso": lasso_model,
-    "elastic_net": elastic_net_model
-}
-
-#factor_names =['Mkt-RF', 'SMB', 'HML', 'RMW', 'CMA']
-#X = train_params_factors[factor_names]
-#y = train_params_er
-
-
-def cross_validate_model(model, X, y, cv_params):
-    start_time = time.time()
-    best_params = model.cross_validate_global_parameters(X, y, cv_params=cv_params)
-    end_time = time.time()
-    print(f"Cross-validation completed in {end_time - start_time:.2f} seconds.")
-    return best_params
+def fold_groups(returns, train, historical):
+    """Group stocks with the same usable history. Never inspect validation returns."""
+    if historical:
+        return [(train, np.arange(returns.shape[1]))]
+    observed = returns.iloc[train].ne(0).to_numpy()
+    # Apply the original first-year screen only to months already available.
+    eligible = observed[:12].any(axis=0)
+    first = observed.argmax(axis=0)
+    groups = [(train[start:], np.flatnonzero(eligible & (first == start)))
+              for start in np.unique(first[eligible])]
+    if not groups or any(len(rows) < 2 for rows, _ in groups):
+        raise ValueError("Insufficient active history within this fold")
+    return groups
 
 
-def tune_all_models(models, X, y, cv_params_dict):
-    """
-    Run cross-validation for all models in parallel.
-    Args:
-        models: dict of model_name -> RegressionModel instance
-        X: features DataFrame
-        y: target DataFrame/Series
-        cv_params_dict: dict of model_name -> CVParams instance
-    Returns:
-        final_params: dict of model_name -> best_params
-    """
-    final_params = {}
-    with ThreadPoolExecutor() as executor:
-        futures = {
-            executor.submit(cross_validate_model, model, X, y, cv_params_dict[name]): name
-            for name, model in models.items()
-        }
-        for future in tqdm(as_completed(futures), total=len(futures), desc='Cross-validation'):
-            model_name = futures[future]
-            try:
-                best_params = future.result()
-                final_params[model_name] = best_params
-                logging.info(f"{model_name} best parameters: {best_params}")
-            except Exception as e:
-                logging.error(f"{model_name} cross-validation failed: {e}")
-    return final_params
+def cross_validate_model(model, X, y, cv_params, raw, *, historical):
+    """Equal weight per asset within each fold, then equal weight across folds."""
+    model._check_inputs(X, y)
+    if raw.empty or not np.isfinite(raw.to_numpy()).all():
+        raise ValueError("Expected finite raw returns")
+    if not raw.index.equals(X.index) or not raw.columns.equals(y.columns):
+        raise ValueError("Mismatched activity panel")
+    search = model._search(cv_params)
+    if search.scoring != "neg_mean_squared_error":
+        raise ValueError("This research grid requires mean squared error")
+    folds = [(fold_groups(raw, train, historical), valid)
+             for train, valid in search.cv.split(X)]
+    features, targets = X.to_numpy(), y.to_numpy()
+    grid = list(ParameterGrid(search.param_grid))
+    errors = {}
+    for params in grid:
+        estimator = clone(search.estimator).set_params(**params)
+        if not historical and model.model_type != ModelType.RIDGE:
+            # Short active histories may need more coordinate descent iterations.
+            estimator.set_params(max_iter=100000)
+        losses = []
+        for groups, valid in folds:
+            asset_errors = []
+            for rows, columns in groups:
+                # These estimators solve a separate regression for each target.
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", ConvergenceWarning)
+                    estimator.fit(features[rows], targets[np.ix_(rows, columns)])
+                fitted = estimator.predict(features[valid]).reshape(len(valid), len(columns))
+                residual = fitted - targets[np.ix_(valid, columns)]
+                asset_errors.extend(np.mean(residual**2, axis=0))
+            losses.append(np.mean(asset_errors))
+        key = tuple(map(float, params.values())) if len(params) > 1 else float(params["alpha"])
+        errors[str(key)] = float(np.mean(losses))
+    if not np.isfinite(list(errors.values())).all():
+        raise ValueError("Non-finite calibration scores")
+    best = grid[np.argmin(list(errors.values()))]
+    return {"best_params": {k: float(v) for k, v in best.items()}, "error_grid": errors}
 
 
-# Main workflow: run split, hypertune, save hyperparams
+def tune_all_models(frames, *, historical):
+    config, params, cv = RegressionConfigFactory.get_configs_for_analysis("research")
+    if set(frames["train_factors"]) != set(FACTORS):
+        raise ValueError("Expected the historical XLK factor specification")
+    features = frames["train_factors"][FACTORS]
+    if not config.fit_intercept:
+        raise ValueError("Historical XLK specification requires an intercept")
+    return {
+        name: cross_validate_model(RegressionModel(kind, params, config), features,
+                                   frames["train_excess_returns"], cv,
+                                   frames["train_returns"], historical=historical)
+        for name, kind in MODELS.items()
+    }
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--dry-run', action='store_true', help='Print commands and parameters, do not execute')
-    args, _ = parser.parse_known_args()
-
-    # Set defaults
-    UNIVERSE = 'XLK'
-    DATE_MIN = '2000-01-01'
-    DATE_MAX = '2025-09-15'
-    SPLIT_SCRIPT = os.path.join(PROJECT_ROOT, 'scripts', 'MVO', 'data_split.py')
-
-    # Split boundaries (can be customized)
-    TRAIN_START = 0
-    TRAIN_END = 60
-    VAL_START = 60
-    VAL_END = 72
-    OOS_START = 72
-
-    # Run data_split.py with split boundaries
-    split_cmd = [
-        'python', SPLIT_SCRIPT,
-        '--date-min', DATE_MIN,
-        '--date-max', DATE_MAX,
-        '--universe', UNIVERSE,
-        '--train-start', str(TRAIN_START),
-        '--train-end', str(TRAIN_END),
-        '--val-start', str(VAL_START),
-        '--val-end', str(VAL_END),
-        '--oos-start', str(OOS_START)
-    ]
-    import time
-    perf_metrics = {}
-    logging.info(f'DRY RUN: {args.dry_run}')
-    logging.info(f'Split command: {" ".join(split_cmd)}')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--snapshot", default="20251029")
+    parser.add_argument("--input-dir", type=Path, default=DATA)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--mode", choices=["historical", "active"], default="historical",
+                        help="Replay padded data or screen activity within each training fold")
+    args = parser.parse_args()
     if args.dry_run:
-        logging.info('Dry run mode: exiting before execution.')
+        print("XLK", args.snapshot, args.mode, FACTORS, "60 calibration months")
         return
-    start_split = time.time()
-    logging.info(f'Running split: {" ".join(split_cmd)}')
-    subprocess.run(split_cmd, check=True)
-    end_split = time.time()
-    perf_metrics['split_time_sec'] = end_split - start_split
-    logging.info(f'Split step completed in {perf_metrics["split_time_sec"]:.2f} seconds.')
+    if not args.output_dir or args.output_dir.exists():
+        parser.error("Supply a new --output-dir")
+    start = time.perf_counter()
+    frames = split_snapshot("XLK", args.snapshot, root=args.input_dir,
+                            date_min="2000-01-01", date_max="2025-09-15")
+    dates = frames["train_returns"].index
+    if (dates[0], dates[-1]) != (pd.Timestamp("2000-01-31"), pd.Timestamp("2004-12-31")):
+        raise ValueError("Expected the historical XLK calibration interval")
+    split_time = time.perf_counter() - start
+    results = tune_all_models(frames, historical=args.mode == "historical")
+    if set(results) != set(MODELS):
+        raise ValueError("Incomplete calibration")
+    metrics = dict(mode=args.mode, snapshot=args.snapshot, factors=FACTORS, fit_intercept=True,
+                   split_time_sec=split_time, crossval_time_sec=time.perf_counter()-start-split_time)
+    payload = json.dumps(results, indent=2, allow_nan=False)
+    args.output_dir.mkdir(parents=True, exist_ok=False)
+    suffix = f"{dates[0].date()}_{dates[-1].date()}.json"
+    (args.output_dir / ("XLK_perfmetrics_" + suffix)).write_text(json.dumps(metrics, indent=2))
+    (args.output_dir / ("XLK_hyperparams_" + suffix)).write_text(payload)
+    print({name: value["best_params"] for name, value in results.items()})
 
-    # Find latest split output directory
-    splits_root = Path(PROJECT_ROOT) / 'data' / 'mvo_data' / 'MVO_splits'
-    split_dirs = sorted(splits_root.glob(f'{UNIVERSE}_*'), reverse=True)
-    if not split_dirs:
-        logging.error('No split output found.')
-        raise FileNotFoundError('No split output found.')
-    split_dir = split_dirs[0]
-    logging.info(f'Using split directory: {split_dir}')
 
-    # Load train splits
-    start_load = time.time()
-    logging.info('Loading train split data...')
-    train_factors = pd.read_pickle(split_dir / 'train_factors.pkl')
-    train_excess_returns = pd.read_pickle(split_dir / 'train_excess_returns.pkl')
-    end_load = time.time()
-    perf_metrics['load_time_sec'] = end_load - start_load
-    logging.info(f'Data loading completed in {perf_metrics["load_time_sec"]:.2f} seconds.')
-    # Get train date range
-    train_start_date = str(train_factors.index[0])[:10]
-    train_end_date = str(train_factors.index[-1])[:10]
-    logging.info(f'Train date range: {train_start_date} to {train_end_date}')
-
-    # Run cross-validation
-    start_cv = time.time()
-    logging.info('Starting cross-validation for all models...')
-    best_params = tune_all_models(models, train_factors, train_excess_returns, {k: cv_params for k in models})
-    end_cv = time.time()
-    perf_metrics['crossval_time_sec'] = end_cv - start_cv
-    logging.info(f'Cross-validation completed in {perf_metrics["crossval_time_sec"]:.2f} seconds.')
-
-    # Print only the best_params for each model
-    for model_name, params in best_params.items():
-        logging.info(f'Best hyperparameters for {model_name}: {params.get("best_params", params)}')
-
-    def stringify_keys(obj):
-        if isinstance(obj, dict):
-            return {str(k): stringify_keys(v) for k, v in obj.items()}
-        elif isinstance(obj, list):
-            return [stringify_keys(v) for v in obj]
-        else:
-            return obj
-
-    best_params_str = stringify_keys(best_params)
-    perf_metrics_str = stringify_keys(perf_metrics)
-
-    # Save best hyperparams
-    out_name = f'{UNIVERSE}_hyperparams_{train_start_date}_{train_end_date}.json'
-    out_path = Path(PROJECT_ROOT) / 'data' / 'mvo_data' / out_name
-    with open(out_path, 'w') as f:
-        json.dump(best_params_str, f, indent=2)
-    logging.info(f'Saved best hyperparameters to {out_path}')
-
-    # Save performance metrics
-    perf_name = f'{UNIVERSE}_perfmetrics_{train_start_date}_{train_end_date}.json'
-    perf_path = Path(PROJECT_ROOT) / 'data' / 'mvo_data' / perf_name
-    with open(perf_path, 'w') as f:
-        json.dump(perf_metrics_str, f, indent=2)
-    logging.info(f'Saved performance metrics to {perf_path}')
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
-

@@ -29,13 +29,19 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 **Q09 · How much of an asset’s return can factors explain?** Compare the [energy stocks example](../../notebooks/equities/fama_french_energy_stocks.ipynb) and [factor return example](../../notebooks/portfolio/returns_factor_estimator.ipynb) with the [regression models](../../src/estimators/returns_estimators/Regression_models.py). The [worked guide](../factor_return_estimation.md) follows the monthly alignment of returns and factors from Q04 and explains what information is available during calibration and evaluation.
 
-**Q10 · Does a fitted model hold up on later observations?** Read the [S&P 100 example](../../notebooks/portfolio/SP100_Regression.ipynb) with the [data split](../../scripts/MVO/data_split.py) and [parameter selection](../../scripts/MVO/hyperparameter_tuning_regression.py). For Q09, distinguish the observations used to fit and select a model from those used to assess it.
+**Q10 · Does a fitted model hold up on later observations?** Read the [S&P 100 example](../../notebooks/portfolio/SP100_Regression.ipynb) with the [data split](../../scripts/MVO/data_split.py) and [parameter selection](../../scripts/MVO/hyperparameter_tuning_regression.py). The [worked guide](../rolling_regression.md) separates the S&P 100 explanatory holdout from the XLK penalty search and traces the timing of each observation.
 
 **Q11 · How would a portfolio have evolved if the weights were recalculated over time?** Trace a rebalance through the [rolling backtester](../../src/portfolio/RollingBacktester.py), [weighting schemes](../../src/portfolio/weights_schemes.py) and [tests](../../tests/portfolio/test_rolling_backtester.py). Depending on the scheme, this brings together returns from Q04, allocation rules from Q06–Q07 and estimates from Q08–Q10. There is no dedicated rolling backtester notebook in this inventory.
 
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q10 offline verification
+
+All [32 Q10 cases](../../tests/estimators/test_q10_validation.py) and all 50 Q08 and Q09 cases passed in a clean Python 3.13.16 environment. The [repository-wide run](#offline-test-selection) recorded 418 passes, 16 exclusions and three known Q11 failures. All 16 S&P 100 code cells reproduced the saved numerical results.
+
+The XLK split kept the same 44 assets across frequencies. Historical and activity-screened calibration selected the archived penalties. Small differences remain in the historical Elastic Net error grid. See the [offline instructions and numerical comparison](../rolling_regression.md) before repeating the experiments.
 
 ## Q09 offline verification
 

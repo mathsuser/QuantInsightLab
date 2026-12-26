@@ -20,8 +20,7 @@ import os
 import json
 from pathlib import Path
 from datetime import datetime
-import warnings
-warnings.filterwarnings('ignore')
+
 
 # === Default Parameters ===
 DEFAULT_START_DATE = "2000-01-01"
@@ -201,15 +200,26 @@ def trim_and_align_data(returns_df, ff_data, mom_data, start_date, end_date):
     returns_trimmed = returns_df.loc[start_dt:end_dt]
     ff_trimmed = ff_data.loc[start_dt:end_dt]
     mom_trimmed = mom_data.loc[start_dt:end_dt]
+    for frame in (returns_trimmed, ff_trimmed, mom_trimmed):
+        if (not frame.index.is_unique or not frame.index.is_monotonic_increasing
+                or not frame.columns.is_unique):
+            raise ValueError("Duplicate labels or unordered input")
     # Find common dates
     common_dates = returns_trimmed.index.intersection(ff_trimmed.index).intersection(mom_trimmed.index)
     if len(common_dates) == 0:
         raise ValueError("No overlapping dates between returns, FF factors, and momentum in specified range")
+    for frame in (returns_trimmed, ff_trimmed, mom_trimmed):
+        if not frame.loc[common_dates[0]:common_dates[-1]].index.equals(common_dates):
+            raise ValueError("Missing observations inside common coverage")
     returns_aligned = returns_trimmed.loc[common_dates]
     ff_aligned = ff_trimmed.loc[common_dates]
     mom_aligned = mom_trimmed.loc[common_dates]
     # Concatenate FF and momentum factors
     factors_aligned = pd.concat([ff_aligned, mom_aligned], axis=1)
+    if (not factors_aligned.columns.is_unique or "RF" not in factors_aligned
+            or not np.isfinite(factors_aligned.values).all()
+            or not np.isfinite(returns_aligned.values).all()):
+        raise ValueError("Invalid factor or return panel")
     logger.info(f"Aligned data: {len(common_dates)} periods, from {common_dates.min()} to {common_dates.max()}")
     return returns_aligned, factors_aligned
 
@@ -220,7 +230,7 @@ def save_mvo_data(returns_df, factors_df, universe_name, start_date, end_date, f
     logger = setup_logging()
     date_str = datetime.now().strftime("%Y%m%d")
     run_dir = output_dir / f"{universe_name}_{freq}_{date_str}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=True, exist_ok=False)
     logger.info(f"Saving MVO data to {run_dir}")
     returns_df.to_pickle(run_dir / "returns.pkl")
     returns_df.to_csv(run_dir / "returns.csv")

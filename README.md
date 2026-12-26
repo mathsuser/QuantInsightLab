@@ -8,7 +8,7 @@ Suppose I had invested a given amount in the S&P 500. How much would I have toda
 
 These are three different questions. In QuantInsightLab, I explored them as I was learning about returns, portfolio construction and the estimation of risk. The [research map](docs/research/research_index.md) follows each question from the notes to the implementation and the examples.
 
-The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03, Q02, Q05, Q06, Q07, Q08 and Q09 have since completed offline verification. The other studies remain open for individual review.
+The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03, Q02, Q05, Q06, Q07, Q08, Q09 and Q10 have since completed offline verification. Q11 remains open for individual review.
 
 ### Q04 · How do we get from prices to returns?
 
@@ -46,6 +46,10 @@ The [worked example](docs/covariance_estimation.md) starts with two stocks and t
 
 The [worked example](docs/factor_return_estimation.md) follows one stock across the calibration date, then compares the energy and technology studies. When would using May’s factors introduce look-ahead bias?
 
+### Q10 · How long should I keep a factor loading?
+
+The [worked guide](docs/rolling_regression.md) follows Apple’s market beta from one month to the next. In a separate XLK experiment I split the data by calendar month and choose a common penalty across stocks.
+
 ### Running the examples
 
 With uv installed, run the following commands from the repository root.
@@ -82,6 +86,8 @@ The original project includes the research notes, code, notebooks and historical
 **Phase 7 · AI contributions.** I developed the original covariance estimators, realised covariance convention and notebook experiments. AI assistance covered numerical corrections, date alignment, notebook updates, verification and reading links. The [Q08 methodology guide](docs/covariance_estimation.md) and [regression suite](tests/estimators/test_q08_covariance.py) were AI-generated.
 
 **Phase 8 · AI contributions.** I developed the original factor studies, regression framework, notebooks and LASSO test. AI assistance covered monthly alignment, calibration boundaries, regression and diagnostic corrections, notebook updates, revised LASSO assertions, verification and reading links. The [Q09 worked guide](docs/factor_return_estimation.md) and [29 additional regression cases](tests/estimators/test_q09_factors.py) were AI-generated.
+
+**Phase 9 · AI contributions.** I developed the S&P 100 notebook, rolling regression, data preparation scripts and global tuning methodology. AI assistance covered snapshot handling, calendar splits, activity screens, shared regression code, calibration checks, the holdout comparison and verification. The [Q10 guide](docs/rolling_regression.md) and [32 regression cases](tests/estimators/test_q10_validation.py) were AI-generated.
 
 ---
 
