@@ -88,18 +88,20 @@ def align_sp500_to_target_index(sp_df: pd.DataFrame, target_index: pd.DatetimeIn
       - If TR index present: reindex it to target_index with forward-fill, then compute pct_change() to get returns.
       - If returns present at coarser freq: compound to target periods when downsampling.
       - If returns present at finer freq: resample via compound to target freq (aggregate).
-      - If frequencies are equal/unknown: conservative reindex+ffill treating values as returns.
+      - If frequencies are equal/unknown: carry forward levels before differencing.
 
     Notes:
       - If source index already equals target_index, return the series unchanged.
       - First target period handled against the last available TR strictly prior to the first target stamp
         (falls back to baseline 1.0 when none exists).
     """
+    if isinstance(sp_df, pd.Series):
+        sp_df = sp_df.to_frame(name=sp_df.name or "Benchmark")
     if not isinstance(sp_df.index, pd.DatetimeIndex):
         raise TypeError("sp_df index must be a DatetimeIndex")
 
     # Fast path: identical grid → return untouched copy
-    if sp_df.index.equals(target_index):
+    if sp_df.index.equals(target_index) and _detect_tr_col(sp_df) is None:
         return sp_df.copy()
 
     sp = sp_df.copy()
@@ -184,8 +186,17 @@ def align_sp500_to_target_index(sp_df: pd.DataFrame, target_index: pd.DatetimeIn
         return rets_tgt
 
 
-    # Unknown/equal frequency: conservative fallback (treat values as returns, ffill gaps)
-    return sp.reindex(target_index, method='ffill').fillna(0.0)
+    # Unknown/equal frequency: carry levels, never repeat a return.
+    levels = tr_u.loc[target_index]
+    aligned = levels.pct_change(fill_method=None)
+    prior = tr.loc[tr.index < target_index[0]]
+    if not prior.empty:
+        aligned.iloc[0] = levels.iloc[0] / prior.iloc[-1] - 1
+    elif tr_col is not None:
+        aligned.iloc[0] = 0.0
+    else:
+        aligned.iloc[0] = levels.iloc[0] - 1
+    return aligned
 
 
 
@@ -550,7 +561,7 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
                 else:
                     # Keep only columns that exist in df to avoid KeyErrors
                     sel_names = [c for c in sel_names if c in df.columns]
-                    df_run = df.reindex(columns=sel_names).fillna(0)
+                    df_run = df.reindex(columns=sel_names)
                     # Restrict weights to the selected names and renormalize
                     weights_run = w_new.loc[sel_names].copy()
                     if weights_run.sum() == 0:
@@ -597,10 +608,12 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
                         real = ext_real.reindex(nom.index).astype(float)
                     except Exception:
                         # If alignment fails, fall back to engine-computed or nominal
-                        real = new_res.get('Real Wealth Path', nom)
+                        real = new_res.get('Real Wealth Path')
                 else:
-                    real = new_res.get('Real Wealth Path', nom)
-                wdf = pd.DataFrame({"Nominal Wealth ($)": nom, "Real Wealth ($)": real}, index=nom.index)
+                    real = new_res.get('Real Wealth Path')
+                wdf = pd.DataFrame({"Nominal Wealth ($)": nom}, index=nom.index)
+                if real is not None:
+                    wdf["Real Wealth ($)"] = real
 
                 # Precompute contributions so nested renderers/closures can access it safely
                 contribs = new_res.get('Contributions', None)
@@ -609,8 +622,9 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
                     if W is None:
                         contribs = None
                     else:
-                        R = df.reindex(W.index).fillna(0)
-                        contribs = W.fillna(0) * R
+                        R = df.reindex(index=W.index, columns=W.columns)
+                        contribs = W.shift(1) * R
+                        contribs.iloc[0] = 0.0
 
                 sp_res = None
                 # optionally add S&P 500 nominal series if available and requested
@@ -624,8 +638,8 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
                         sp_rets = align_sp500_to_target_index(sp500_df, df_run.index)
                         sp_res = run_static_backtest_v1(
                             sp_rets,
-                            weights=weights_run,  # use the same weights as the portfolio for fair comparison
-                            initial_wealth=1.0,
+                            weights=None,  # one benchmark sleeve
+                            initial_wealth=initial_wealth,
                             start_date=start_date,
                             end_date=end_date,
                             real_returns=True,
@@ -641,7 +655,7 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
                         print("S&P backtest error:", e)
                         sp_res = None
                     sp_nom = sp_res["Wealth Path"] if sp_res is not None else None
-                    sp_real = sp_res["Real Wealth Path"] if sp_res is not None else None
+                    sp_real = sp_res.get("Real Wealth Path") if sp_res is not None else None
                     if sp_nom is not None :
                         wdf["S&P 500 Nominal ($)"] = sp_nom
                     if sp_real is not None:
@@ -758,8 +772,9 @@ def wire_callbacks(wdict: dict, state: dict) -> None:
                     if W is None:
                         contribs = None
                     else:
-                        R = df.reindex(W.index).fillna(0)
-                        contribs = W.fillna(0) * R
+                        R = df.reindex(index=W.index, columns=W.columns)
+                        contribs = W.shift(1) * R
+                        contribs.iloc[0] = 0.0
 
             except Exception as e:
                 print('Error:', e)

@@ -40,6 +40,11 @@ def safe_float(val):
     except (ValueError, TypeError):
         return 'n/a'
     
+def _percent(value):
+    value = safe_float(value)
+    return 100 * value if isinstance(value, float) else value
+
+
 def run_comparison_engine(
     asset_dict, ASSET_TYPE_MAP, RETURN_COLUMN_MAP, STRATEGY_COLUMNS, run_static_backtest,
     display_ui: bool = True
@@ -153,21 +158,22 @@ def run_comparison_engine(
 
         start, end = date_range
         start_dt = pd.to_datetime(start)
-        end_dt = pd.to_datetime(end)
+        end_dt = pd.to_datetime(end) + pd.offsets.MonthEnd(0)
         series_list, labels = [], []
         kpi_rows = []
 
         for asset in asset_list:
             asset_type = ASSET_TYPE_MAP[asset]
             df = asset_dict[asset]['returns'].copy()
-            df = df[(df.index >= start_dt) & (df.index <= end_dt)]
+            if df.loc[start_dt:end_dt].empty:
+                continue
 
             for strategy in strategy_list:
                 # --- (1) Build unique list of columns (preserve order) ---
                 strategy_info = STRATEGY_COLUMNS.get(asset_type, {}).get(strategy, {})
                 required_cols = strategy_info.get('required', [])
                 optional_cols = strategy_info.get('optional', [])
-                combined = required_cols + optional_cols
+                combined = required_cols + optional_cols + ["Price", "Coupon", "Rate"]
                 # remove duplicates while preserving order
                 seen = set()
                 available_cols = [c for c in combined if (c in df.columns and (c not in seen and not seen.add(c)))]
@@ -183,15 +189,17 @@ def run_comparison_engine(
 
                 # Optional: provide rf series if present and align it to rets index
                 rf_series = None
-                if 'cash' in asset_dict and 'returns' in asset_dict['cash']:
-                    rf_raw = asset_dict['cash']['returns'].get('Monthly Rate (decimal)', None)
+                cash = asset_dict.get("Cash", asset_dict.get("cash", {})).get("returns")
+                if cash is not None:
+                    rf_raw = cash.get("Monthly Rate (decimal)", cash.get("Rate"))
                     if rf_raw is not None:
                         rf_series = rf_raw.reindex(rets.index).dropna()
 
                 result = run_static_backtest(
                     rets,
+                    start_date=start_dt, end_date=end_dt,
                     initial_wealth=lump_sum,
-                    real_returns=('Real' in wealth_types),
+                    real_returns=(use_cpi and 'Real' in wealth_types and cpi_series is not None),
                     return_summary=True,
                     strategy=strategy,
                     cpi_series=cpi_series,
@@ -220,10 +228,10 @@ def run_comparison_engine(
                 kpi_row = {
                     "Asset": asset,
                     "Strategy": strategy,
-                    "CAGR (%)": safe_float(summary_stats.get("CAGR (%)", 'n/a')),
-                    "Max Drawdown (%)": safe_float(summary_stats.get("Max Drawdown", 'n/a')),
-                    "Volatility (%)": safe_float(summary_stats.get("Volatility (%)", 'n/a')),
-                    "Sharpe Ratio": safe_float(summary_stats.get("Sharpe Ratio", 'n/a')),
+                    "CAGR (%)": _percent(summary_stats.get("Annualized Return", 'n/a')),
+                    "Max Drawdown (%)": _percent(summary_stats.get("Max Drawdown", 'n/a')),
+                    "Volatility (%)": _percent(summary_stats.get("Annualized Vol", 'n/a')),
+                    "Sharpe Ratio": safe_float(summary_stats.get("Annualised Sharpe Ratio", 'n/a')),
                     "Wealth End ($)": safe_float(summary_stats.get("Final Nominal Wealth", 'n/a')),
                 }
                 kpi_rows.append(kpi_row)

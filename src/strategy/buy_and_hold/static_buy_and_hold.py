@@ -33,6 +33,7 @@ from src.performance.statistics import single_asset_backtest_summary, summary_st
 from .metadata_utils import build_universal_metadata
 from .bnh_result import BnHVecResult
 from .helpers import (
+    _income, _opening_date,
     validate_and_align_single_asset_input,
     validate_and_align_multi_asset_inputs_v2,
     _compute_yields,
@@ -127,24 +128,7 @@ def _run_single_asset_accumulated_strategy(
         include_anchor=False
     )
     # Accumulated cashflow: cumsum of periodic cashflow for the backtest window
-    if asset_type == 'equity':
-        # Dividend is per share, so scale by number of shares held
-        if 'Price Index' in df.columns:
-            initial_price = df['Price Index'].iloc[0]
-        else:
-            initial_price = initial_wealth / principal_path.iloc[0] if principal_path.iloc[0] != 0 else 1.0
-        num_units = initial_wealth / initial_price
-        period_cashflow = df[cashflow_col].fillna(0.0) * num_units
-    elif asset_type in ('fixed_income', 'cash'):
-        # Coupon/interest is per unit of principal, so scale by number of units held
-        if 'Principal Index' in df.columns:
-            initial_price = df['Principal Index'].iloc[0]
-        else:
-            initial_price = initial_wealth / principal_path.iloc[0] if principal_path.iloc[0] != 0 else 1.0
-        num_units = initial_wealth / initial_price
-        period_cashflow = df[cashflow_col].fillna(0.0) * num_units
-    else:
-        period_cashflow = df[cashflow_col].fillna(0.0)
+    period_cashflow = _income(df, asset_type, cashflow_col, principal_path, initial_wealth)
     acc_cashflow = period_cashflow.cumsum()
     # Wealth = principal + accumulated cashflow
     wealth = principal_path + acc_cashflow
@@ -158,7 +142,7 @@ def _run_single_asset_accumulated_strategy(
     drifted_weights = 1.0
     weights_aligned = 1.0
     per_asset_yield, portfolio_yield = _compute_yields(
-        principal_df, sleeves_df, period_cashflow_df, drifted_weights, weights_aligned, yield_basis=yield_basis
+        principal_df, sleeves_df, period_cashflow_df, drifted_weights, weights_aligned, yield_basis=yield_basis, initial_wealth=initial_wealth
     )
     ylbl = f"({'sleeve-basis' if yield_basis=='sleeve' else 'principal-basis'})"
     per_asset_yield.columns = [f"Yield {ylbl}"]
@@ -193,7 +177,8 @@ def _run_multi_asset_accumulated_strategy(
     initial_wealth,
     strategy_label,
     yield_basis="sleeve", 
-    unit="per share"    # "per share" or "per portfolio"
+    unit="per share",
+    acquisition_prices=None
 ):
     """
     Multi-asset buy-and-hold with accumulated cashflows:
@@ -227,38 +212,13 @@ def _run_multi_asset_accumulated_strategy(
         # cashflows_df is already in portfolio currency; use directly
         A_df = cashflows_df.cumsum()
     elif unit == "per share":
-
-        # Safer rescaling: convert per-unit (per-share) cashflows into portfolio currency
-        # by inferring implied units from the principal sleeve initial level.
-        #  - For each asset, compute alloc_currency = weight * initial_wealth
-        #  - implied_units = alloc_currency / principal_df[col].iloc[0] when available
-        #  - scaled cashflow = per_share_cashflow * implied_units
-        cf = cashflows_df.copy()
-        scaled_parts = {}
-        for col in returns_df.columns:
-            alloc_currency = float(weights_aligned[col]) * float(initial_wealth)
-            init_principal = None
-            try:
-                init_principal = principal_df[col].iloc[0]
-            except Exception:
-                init_principal = None
-
-            implied_units = None
-            if init_principal is not None:
-                try:
-                    if init_principal != 0 and not pd.isna(init_principal):
-                        implied_units = alloc_currency / float(init_principal)
-                except Exception:
-                    implied_units = None
-
-            if implied_units and not pd.isna(implied_units) and implied_units != 0:
-                scaled_parts[col] = (cf[col].fillna(0.0) * implied_units).rename(col)
-            else:
-                # fallback: assume caller provided cashflows already in portfolio currency
-                scaled_parts[col] = cf[col].fillna(0.0).rename(col)
-
-        cashflows_df = pd.DataFrame(scaled_parts)
+        prices = pd.Series(acquisition_prices, dtype=float).reindex(returns_df.columns)
+        if not np.isfinite(prices).all() or (prices <= 0).any():
+            raise ValueError("Per-share payments require positive acquisition_prices for each asset")
+        cashflows_df = cashflows_df.mul(initial_wealth * weights_aligned / prices, axis=1)
         A_df = cashflows_df.cumsum()
+    else:
+        raise ValueError("Specify per share or per portfolio")
 
     # --- 3) Asset wealth sleeves and portfolio wealth ---
     sleeves_df = principal_df + A_df                     # W_{i,t} = principal_t + A_t
@@ -266,13 +226,13 @@ def _run_multi_asset_accumulated_strategy(
     drifted_weights = sleeves_df.divide(portfolio_wealth, axis=0)  # w_{i,t}
 
     # --- 4) Effective returns and contributions ---
-    r_eff_df = sleeves_df.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)  # r^{eff}_{i,t}
-    contributions = drifted_weights.shift(1).fillna(weights_aligned) * r_eff_df        # c_{i,t} = w_{i,t-1} * r^{eff}_{i,t}
-
+    contributions = sleeves_df.diff()
+    contributions.iloc[0] = sleeves_df.iloc[0] - initial_wealth * weights_aligned
+    contributions = contributions.div(portfolio_wealth.shift(1, fill_value=initial_wealth), axis=0)
 
     # --- 5) Yields (period, using selected basis) ---
     per_asset_yield, portfolio_yield = _compute_yields(
-        principal_df, sleeves_df, cashflows_df, drifted_weights, weights_aligned, yield_basis=yield_basis
+        principal_df, sleeves_df, cashflows_df, drifted_weights, weights_aligned, yield_basis=yield_basis, initial_wealth=initial_wealth
     )
 
     # Period cash across assets and cumulative (for reporting)
@@ -289,7 +249,7 @@ def _run_multi_asset_accumulated_strategy(
     per_asset_income  = A_df.copy()           # cumulative income levels by asset
 
     # --- 7) Anchor/padding (optional cosmetic) ---
-    anchor_date = returns_df.index[0] - pd.offsets.MonthEnd(1)
+    anchor_date = returns_df.attrs.get("opening_date", returns_df.index[0] - pd.offsets.MonthEnd(1))
     all_idx = pd.DatetimeIndex([anchor_date, *returns_df.index])
 
     wealth_series = pd.Series(
@@ -380,7 +340,7 @@ def _run_multi_asset_sleeve_strategy(returns_df, weights_aligned, initial_wealth
     portfolio_returns = portfolio_wealth.pct_change().fillna(0)
     contributions = drifted_weights.shift(1).fillna(weights_aligned) * returns_df
 
-    anchor_date = returns_df.index[0] - pd.offsets.MonthEnd(1)
+    anchor_date = returns_df.attrs.get("opening_date", returns_df.index[0] - pd.offsets.MonthEnd(1))
     all_dates = [anchor_date] + list(returns_df.index)
     n_assets = returns_df.shape[1]
 
@@ -431,9 +391,10 @@ def run_static_backtest_v1(
     rf_impute_method: str = 'log_interp',
     rf_series: Optional[pd.Series] = None,
     riskfree_rate: float = 0.03,
-    periods_per_year: int = 12,
+    periods_per_year: Optional[int] = None,
     var_alpha: float = 0.05,
     return_result_dataclass: bool = False,
+    acquisition_prices=None,
 ):
     """
     Unified static buy-and-hold backtest engine (v1).
@@ -475,7 +436,11 @@ def run_static_backtest_v1(
     chosen_asset_type = asset_type.strip().lower() if asset_type else None
     # Backwards-compatible alias for misspelled arg
     is_return_total = isreturn_toal
+    if is_return_total and chosen_strategy == "accumulated":
+        raise ValueError("Do not add income to total returns")
 
+    if not np.isfinite(initial_wealth) or initial_wealth <= 0:
+        raise ValueError("Initial wealth must be finite and positive")
     _original_was_series = isinstance(df, pd.Series)
     _is_single_col_df = isinstance(df, pd.DataFrame) and len(df.columns) == 1
 
@@ -484,6 +449,19 @@ def run_static_backtest_v1(
     if _original_was_series:
         df = df.to_frame(name=df.name or "Asset")
     
+    if df.empty:
+        raise ValueError("Empty backtest input")
+    if periods_per_year is None:
+        periods_per_year = _infer_frequency_v1(df)
+        if len(df) == 2:
+            days = (df.index[1] - df.index[0]).days
+            periods_per_year = 252 if days <= 4 else 52 if days == 7 else periods_per_year
+    if cashflows_cumulative and cashflows_df is not None:
+        if not cashflows_df.index.is_monotonic_increasing or cashflows_df.isna().any().any():
+            raise ValueError("Cumulative balances require complete chronological observations")
+        cashflows_df = cashflows_df.diff()
+        cashflows_df.iloc[0] = 0.0  # earliest recorded balance is the opening level
+
     # Routing
     if weights is None:
         if _original_was_series or _is_single_col_df:
@@ -503,6 +481,8 @@ def run_static_backtest_v1(
     #                           MULTI-ASSET BRANCH
     # ======================================================================
     if is_multi_asset:
+        if not df.index.is_unique or not df.index.is_monotonic_increasing:
+            raise ValueError("Expected unique chronological return dates")
         # 1) Validate & align inputs (dates, index, NaNs, column order)
         # Attempt to align inputs; if RF alignment fails due to disjoint indexes
         # or imputation being disabled, fall back to running the helper without
@@ -652,6 +632,10 @@ def run_static_backtest_v1(
             periods_per_year=periods_per_year,
         )
         metadata["Initial Weights"] = weights_aligned.to_dict()
+        if chosen_strategy == "accumulated":
+            metadata["Cashflow Unit"] = unit
+        metadata["RF Fallback"] = rf_series is not None and rf_series_aligned is None
+        metadata["CPI Alignment Failed"] = cpi_series is not None and cpi_series_aligned is None
         metadata["Asset Names"] = list(returns_df.columns)
         # Record whether we have an aligned risk-free series for provenance
         metadata["RF Series Aligned"] = True if rf_series_aligned is not None else False
@@ -669,6 +653,12 @@ def run_static_backtest_v1(
             pass
 
         # 4) Dispatch to the correct multi-asset engine
+        if cashflows_df_aligned is not None and not np.isfinite(cashflows_df_aligned.to_numpy()).all():
+            raise ValueError("Income payments must be finite")
+        if not np.isfinite(returns_df.to_numpy()).all() or (returns_df < -1).any().any():
+            raise ValueError("Each asset requires finite returns of at least -100% throughout the window")
+        returns_df = returns_df.copy()
+        returns_df.attrs["opening_date"] = _opening_date(df.index, returns_df.index[0], periods_per_year)
         if chosen_strategy in {"total_return", "basic"}:
             result = _run_multi_asset_sleeve_strategy(
                 returns_df=returns_df,
@@ -680,28 +670,16 @@ def run_static_backtest_v1(
             metadata["Yield Basis"] = yield_basis
             if cashflows_df_aligned is None:
                 raise ValueError("cashflows_df must be provided for multi-asset accumulated strategy.")
-            # Reset each column in cashflows_df to zero at start of period
-            cashflows_df_aligned = cashflows_df_aligned.copy()
-            if not cashflows_df_aligned.empty:
-                start_vals = cashflows_df_aligned.iloc[0]
-                cashflows_df_aligned = cashflows_df_aligned.subtract(start_vals, axis=1)
-                # If caller indicates the provided `cashflows_df` are cumulative/level
-                # values, convert them to per-period deltas before passing to the
-                # accumulated engine (which itself performs a single cumsum).
-                if cashflows_cumulative:
-                    cashflows_df_aligned = cashflows_df_aligned.apply(lambda s: s.diff().fillna(s.iloc[0]))
-                # Call the accumulated engine with per-period cashflows (converted above if
-                # the caller indicated the input was cumulative). The engine itself expects
-                # ΔCF_t and will perform a single cumsum internally.
-                result = _run_multi_asset_accumulated_strategy(
-                    returns_df=returns_df,
-                    cashflows_df=cashflows_df_aligned,
-                    weights_aligned=weights_aligned,
-                    initial_wealth=initial_wealth,
-                    strategy_label="accumulated",
-                    yield_basis=yield_basis,
-                    unit=unit
-                )
+            result = _run_multi_asset_accumulated_strategy(
+                returns_df=returns_df,
+                cashflows_df=cashflows_df_aligned,
+                weights_aligned=weights_aligned,
+                initial_wealth=initial_wealth,
+                strategy_label="accumulated",
+                yield_basis=yield_basis,
+                acquisition_prices=acquisition_prices,
+                unit=unit
+            )
             # Expose the cashflows_cumulative flag to metadata for provenance
             result.get("Metadata", {}).update({"Cashflows Cumulative Input": bool(cashflows_cumulative)})
 
@@ -710,32 +688,15 @@ def run_static_backtest_v1(
        
         # 5) Real wealth via centralized helper
         if real_returns:
-            # Use DataFrame's CPI column if present, else cpi_series_aligned
             cpi_used = None
-            if isinstance(returns_df, pd.DataFrame) and "CPI" in returns_df.columns:
-                cpi_used = returns_df["CPI"].reindex(result["Wealth Path"].index)
-            else:
-                # Ensure CPI is aligned to the nominal wealth index to avoid pandas' union-alignment
-                # which can create a Real Wealth series with a different index/shape.
-                from src.shared.standardize_data import resample_cpi_to_target
-
-                if cpi_series_aligned is None:
-                    cpi_used = None
-                else:
-                    cpi_used = cpi_series_aligned.reindex(result["Wealth Path"].index)
-
-                    # Anchor-aware tolerance: if reindexing created a single leading NaN due to
-                    # the engine-introduced anchor (first index is anchor_date), fill that
-                    # lone NaN conservatively with the first valid CPI value so real wealth
-                    # can be computed. Keep other NaNs fatal.
-                    if isinstance(cpi_used, pd.Series) and cpi_used.isnull().any():
-                        # Identify NaN positions
-                        nan_idx = cpi_used[cpi_used.isnull()].index
-                        if len(nan_idx) == 1 and nan_idx[0] == result["Wealth Path"].index[0]:
-                            # single leading NaN at anchor -> fill with first valid CPI
-                            first_valid = cpi_used[cpi_used.notnull()].iloc[0]
-                            cpi_used.iloc[0] = first_valid
-
+            if cpi_series_aligned is not None:
+                cpi_used = cpi_series_aligned.reindex(result["Wealth Path"].index)
+                opening = cpi_used.index[0]
+                if opening in cpi_series.index:
+                    cpi_used.iloc[0] = cpi_series.loc[opening]
+                elif allow_cpi_impute:
+                    cpi_used.iloc[0] = cpi_used.iloc[1]
+                    result["Metadata"]["Opening CPI Imputed"] = True
             # Guard CPI: if missing or contains NaNs, return NaN real wealth and warn instead of raising.
             if cpi_used is None or (isinstance(cpi_used, pd.Series) and cpi_used.isnull().any()):
                 import warnings as _warnings
@@ -788,11 +749,11 @@ def run_static_backtest_v1(
             
             # 1) Build time-series panel (TS): nominal return, wealth, plus layers (real wealth/return, yields if any)
             wealth = result["Wealth Path"]
-            nominal_ret = wealth.pct_change().fillna(0.0)
+            nominal_ret = wealth.pct_change(fill_method=None)
 
             layers = compute_summary_layers_multi(
                 result_dict=result,
-                cpi_used=cpi_series_aligned,
+                cpi_used=cpi_used if real_returns and cpi_used is not None and cpi_used.notna().all() else None,
                 real_returns=real_returns,
                 real_base=real_base,
             )
@@ -811,33 +772,29 @@ def run_static_backtest_v1(
             # Use the RF series aligned by the input helper when available
 
             result["Summary"] = summary_stats(
-                nominal_ret.to_frame(name=port_label),
+                nominal_ret.iloc[1:].to_frame(name=port_label),
                 riskfree_rate=riskfree_rate,
-                rf_series=rf_series_aligned if 'rf_series_aligned' in locals() else rf_series,
+                rf_series=rf_series_aligned,
                 periods_per_year=periods_per_year,
                 var_alpha=var_alpha
             )
 
+            result["Summary"]["Final Nominal Wealth"] = round(wealth.iloc[-1], 2)
+            if "Real Wealth Path" in result:
+                result["Summary"]["Final Real Wealth"] = round(result["Real Wealth Path"].iloc[-1], 2)
             # Optional: also include a real-terms metrics table when available
             if real_returns and "Real Monthly Return" in layers:
-                result["Summary (Real)"] = summary_stats(
-                    layers["Real Monthly Return"].to_frame(name=f"{port_label} (Real)"),
-                    riskfree_rate=riskfree_rate,
-                    rf_series=rf_series,
-                    periods_per_year=periods_per_year,
-                    var_alpha=var_alpha
+                rf = rf_series_aligned
+                if rf is None:
+                    rf = (1 + riskfree_rate) ** (1 / periods_per_year) - 1
+                real_rf = (1 + rf) * cpi_used.shift(1) / cpi_used - 1
+                real_stats = summary_stats(
+                    layers["Real Monthly Return"].iloc[1:].to_frame(name=f"{port_label} (Real)"),
+                    rf_series=real_rf.iloc[1:], periods_per_year=periods_per_year, var_alpha=var_alpha
                 )
-                # Change the key "Final Nominal Wealth" to "Final Real Wealth" for clarity + Remove "Final Real Wealth" if present
-                # in the real summary to avoid confusion.
-                try:
-                    if "Final Real Wealth" in result["Summary (Real)"].columns:
-                        result["Summary (Real)"].drop(columns=["Final Real Wealth"], inplace=True)
-                    result["Summary (Real)"].rename(columns={"Final Nominal Wealth": "Final Real Wealth"}, inplace=True)
-                    
-                except Exception:
-                    # Defensive: if rename fails for any reason, continue without modification
-                    pass
-                
+                real_stats["Final Real Wealth"] = round(result["Real Wealth Path"].iloc[-1], 2)
+                result["Summary (Real)"] = real_stats.drop(columns="Final Nominal Wealth")
+
         # Optionally return a BnHVecResult dataclass for downstream consumers.
         if return_result_dataclass:
             try:
@@ -852,6 +809,9 @@ def run_static_backtest_v1(
     #                           SINGLE-ASSET BRANCH
     # ======================================================================
     # 1) Validate & align single-asset input (handles CPI slicing if provided)
+    cpi_history = cpi_series
+    if cpi_history is None and isinstance(df, pd.DataFrame):
+        cpi_history = df.get("CPI")
     df = validate_and_align_single_asset_input(
         df,
         asset_type=chosen_asset_type,
@@ -894,6 +854,8 @@ def run_static_backtest_v1(
             rets = extract_return_series(df, strategy=detected_strategy, real_returns=False)
 
     # 3) Wealth path by strategy (delegate to specialized routines)
+    if not np.isfinite(rets).all() or (rets < -1).any():
+        raise ValueError("Each period requires a finite return of at least -100%")
     if detected_strategy == "total_return":
         wealth = _calculate_wealth_path(rets, initial_wealth=initial_wealth, include_anchor=False)
         wealth.name = f"Wealth (${initial_wealth:,.0f})"
@@ -910,9 +872,11 @@ def run_static_backtest_v1(
         wealth = acc_result["Wealth Path"]
         principal_path = acc_result.get("Principal Path")
         acc_cashflow = acc_result.get("Accumulated Cashflow")
+        rets = wealth / wealth.shift(1, fill_value=initial_wealth) - 1
 
     elif detected_strategy == "basic":
         if detected_asset_type == "cash":
+            rets = pd.Series(0.0, index=df.index)
             wealth = pd.Series(initial_wealth, index=df.index, name=f"Wealth (${initial_wealth:,.0f})")
         else:
             wealth = _calculate_wealth_path(rets, initial_wealth=initial_wealth, include_anchor=False)
@@ -922,17 +886,9 @@ def run_static_backtest_v1(
     else:
         raise ValueError("Unsupported strategy: {detected_strategy}. Must be one of: total_return, accumulated, basic")
 
+    result["Portfolio Returns"] = rets.rename("Portfolio Return")
     # 4) Real wealth via centralized helper
-    # --- Ensure adapter-friendly returns keys for single-asset outputs ---
-    # The dataclass adapter expects a portfolio/returns key (e.g. 'Portfolio Returns'
-    # or 'Monthly Return'). Populate both so the adapter can safely convert.
-    try:
-        if isinstance(rets, pd.Series):
-            result["Portfolio Returns"] = rets.rename("Portfolio Return")
-            result["Monthly Return"] = rets
-    except Exception:
-        # Defensive: if rets isn't present or rename fails, continue without modification
-        pass
+    result["Monthly Return"] = rets
     if real_returns:
         if cpi_series is not None:
             cpi_used = cpi_series.reindex(wealth.index)
@@ -957,6 +913,13 @@ def run_static_backtest_v1(
         # Label with the chosen base for plotting clarity
         if isinstance(real_base, str) and real_base == "start":
             base_date = wealth.index[0]
+            previous = base_date - pd.offsets.MonthEnd()
+            if previous in cpi_history.index and df.attrs.get("valuation_date") != base_date:
+                opening_cpi = cpi_history.loc[previous]
+                if not np.isfinite(opening_cpi) or opening_cpi <= 0:
+                    raise ValueError("Invalid opening CPI")
+                real_wealth = real_wealth * (opening_cpi / cpi_used.iloc[0])
+                base_date = previous
         elif isinstance(real_base, str) and real_base == "end":
             base_date = wealth.index[-1]
         else:
@@ -995,7 +958,7 @@ def run_static_backtest_v1(
         
         if detected_strategy == "accumulated":
             # Period cashflow for yields, etc.
-            period_cashflow = acc_cashflow.diff().fillna(0.0) if acc_cashflow is not None else None
+            period_cashflow = acc_cashflow.diff().fillna(acc_cashflow.iloc[0]) if acc_cashflow is not None else None
 
             if detected_asset_type == "equity":
                 summary_dict["Price Return"] = df.get("Price Monthly Return")
@@ -1014,8 +977,15 @@ def run_static_backtest_v1(
         
         summary_df = pd.DataFrame({k: v for k, v in summary_dict.items() if v is not None})
 
+        if real_returns:
+            summary_df["Real Wealth ($)"] = result["Real Wealth Path"]
+        if df.attrs.get("valuation_date") == summary_df.index[0]:
+            if len(summary_df) == 1:
+                raise ValueError("A valuation alone has no earned return to summarize")
+            summary_df.loc[summary_df.index[0], "Monthly Return"] = np.nan
         result["Summary"] = single_asset_backtest_summary(
             summary_df,
+            var_alpha=var_alpha,
             asset_label=asset_label,
             return_col="Monthly Return",
             wealth_col="Nominal Wealth ($)",
@@ -1064,9 +1034,7 @@ def run_static_backtest_v1(
         metadata.setdefault("Real Returns", {}).update(
             {
                 "Base Period": real_base,
-                "Base Date": (wealth.index[0] if real_base == "start" else wealth.index[-1]).strftime("%Y-%m")
-                if isinstance(real_base, str)
-                else pd.to_datetime(real_base).strftime("%Y-%m"),
+                "Base Date": base_date.strftime("%Y-%m"),
                 "CPI Source": cpi_source,
             }
         )

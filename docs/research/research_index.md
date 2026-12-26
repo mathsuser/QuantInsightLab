@@ -1,6 +1,5 @@
 # QuantInsightLab research map
 
-*AI-assisted documentation · Phase 0*
 
 The same investment can be studied from different angles. We can start with an amount invested and follow its evolution through time. We can also start with several assets and ask how much to allocate to each one. In the second case, we have to decide how to estimate the inputs before interpreting the allocation.
 
@@ -14,7 +13,7 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 **Q02 · Where did the increase in wealth come from?** Revisit the Q01 examples alongside [return decomposition](../../src/performance/decompose_returns.py) and [dividend metrics](../../src/performance/dividend_metrics.py). Separate the price change, income and the effect of reinvesting that income. Then ask how inflation changes the interpretation of the final amount.
 
-**Q03 · What happens if we buy several assets and hold them?** Compare the [multi-asset example](../../notebooks/performance/Wealth_Journey_2025_multi_interactive.ipynb) with the [buy-and-hold implementation](../../src/strategy/buy_and_hold/buy_and_hold.py). Q01 and Q03 share return and performance conventions. Look at how the portfolio weights evolve as asset values change.
+**Q03 · What happens if we buy several assets and hold them?** Compare the [multi-asset example](../../notebooks/performance/Wealth_Journey_2025_multi_interactive.ipynb) with the [frequency-flexible engine](../../src/strategy/buy_and_hold/static_buy_and_hold.py) and the [monthly engine](../../src/strategy/buy_and_hold/buy_and_hold.py). Q01 and Q03 share return and performance conventions. Look at how the portfolio weights evolve as asset values change.
 
 ## Fixed income
 
@@ -37,6 +36,24 @@ The Q numbers identify research questions. They do not imply that a study has be
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q01 and Q03 offline verification
+
+*Phase 2 · AI-assisted documentation*
+
+The [worked examples and engine conventions](../bhn_backtest/wealth_and_buy_and_hold.md) cover historical wealth and buy-and-hold portfolios. The three Q01 failures recorded in Phase 0 were resolved. The original tests now check the summary fields and units used by the engines. The [AI-generated regression suite](../../tests/strategy/buy_and_hold/test_phase2_regressions.py) also checks the financial calculations independently.
+
+From a clean copy with networking disabled and the locked dependencies cached, run the following commands.
+
+```bash
+uv sync --locked --offline --python 3.13
+uv pip check --offline
+uv run --locked --offline pytest -q tests/test_statistics.py tests/test_returns.py tests/strategy/buy_and_hold
+```
+
+Python 3.13.16 · **111 passed**, including 35 new cases. Q04 separately recorded 81 passes and 6 exclusions. The [repository-wide selection](#offline-test-selection) recorded 196 passes, 16 exclusions and the seven known failures in Q07 and Q11. These counts overlap.
+
+The engines agreed across five synthetic asset tables and three income treatments. All three performance notebooks passed syntax checks and selected cells ran with synthetic inputs. Full historical runs, live acquisition, saved outputs and the separate Q02 attribution study were outside this verification.
 
 ## Q04 offline verification
 

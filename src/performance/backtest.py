@@ -181,6 +181,8 @@ def multi_start_backtest(
             Includes final nominal and real wealth if available.
     """
     records = []
+    return_col = strategy_kwargs.pop("return_col", None)
+    df_to_use = df[return_col] if return_col is not None else df
     for year in start_years:
         year_dates = df[df.index.year == year].index
         if len(year_dates) == 0:
@@ -188,22 +190,8 @@ def multi_start_backtest(
             continue
         start_date = year_dates[0]
         try:
-            return_col = strategy_kwargs.pop("return_col", None)
-            df_to_use = df
-            if return_col is not None and return_col in df.columns:
-                df_to_use = df_to_use[return_col]
-                print(f"Using column '{return_col}' for backtest.")
-            else:
-                df_to_use = df
-
-            # Slice DataFrame for the period [start_date, end_date]
-            if isinstance(df_to_use, pd.DataFrame) or isinstance(df_to_use, pd.Series):
-                df_period = df_to_use[(df_to_use.index >= start_date) & (df_to_use.index <= end_date)]
-            else:
-                df_period = df_to_use
-
             result = backtest_strategy(
-                df_period,
+                df_to_use,
                 start_date=start_date,
                 end_date=end_date,
                 initial_wealth=initial_investment,
@@ -220,8 +208,9 @@ def multi_start_backtest(
             summary["Start Year"] = year
             records.append(summary.iloc[0])
         except Exception as e:
-            print(f"Backtest failed for {year}: {e}")
-            continue
+            raise ValueError(f"Backtest failed for cohort {year}") from e
+    if not records:
+        raise ValueError("No requested cohorts in the data")
     return pd.DataFrame(records).set_index("Start Year")
 
 
@@ -246,14 +235,14 @@ def rolling_horizon_backtest(
     """
     results = []
     dates = df.index
-    freq = pd.infer_freq(dates)
-    periods_per_year = 12 if freq and "ME" in freq else 252 if freq and "D" in freq else 12
-
+    if not isinstance(horizon_years, int) or horizon_years < 1:
+        raise ValueError("Expected a positive whole number of years")
+    if dates.empty or not dates.equals(pd.date_range(dates[0], periods=len(dates), freq="ME")):
+        raise ValueError("Rolling windows require consecutive month-end observations")
+    if df.attrs.get("valuation_date") == dates[0]:
+        dates = dates[1:]
     for i, start in enumerate(dates):
-        if periods_per_year == 12:
-            end_idx = i + horizon_years * 12 - 1
-        else:
-            end_idx = i + horizon_years * periods_per_year - 1
+        end_idx = i + horizon_years * 12 - 1
         if end_idx >= len(dates):
             break
         end = dates[end_idx]
@@ -275,6 +264,8 @@ def rolling_horizon_backtest(
             summary["Start"] = start
             summary["End"] = end
             results.append(summary.iloc[0])
-        except Exception:
-            continue
+        except Exception as error:
+            raise ValueError(f"Failed rolling window {start} to {end}") from error
+    if not results:
+        raise ValueError("Insufficient monthly observations for this horizon")
     return pd.DataFrame(results).set_index("Start")

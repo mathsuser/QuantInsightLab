@@ -181,6 +181,8 @@ def validate_and_align_single_asset_input(
         df = df[df.index >= pd.to_datetime(start_date)]
     if end_date:
         df = df[df.index <= pd.to_datetime(end_date)]
+    if df.empty or not df.index.is_unique or not df.index.is_monotonic_increasing:
+        raise ValueError("Expected a nonempty window of unique chronological dates")
     # Main return column logic
     float_cols = df.select_dtypes(include=[float]).columns
     if main_return_candidates is None:
@@ -195,7 +197,7 @@ def validate_and_align_single_asset_input(
         if col.isnull().sum() > 1 or (col.isnull().sum() == 1 and not col.isnull().iloc[0]):
             raise ValueError(f"NaN detected in {main_ret_col} column (only a single leading NaN is allowed).")
         for c in float_cols:
-            if c == main_ret_col:
+            if c in (main_ret_col, "Effective Annual Rate") or (c == "Prev Price" and df[c].iloc[1:].notna().all()):
                 continue
             if df[c].isnull().any():
                 raise ValueError(f"Input DataFrame contains NaN values in column: {c}")
@@ -483,7 +485,7 @@ def validate_and_align_multi_asset_inputs_v1(
                 if ppy_val == 365:
                     return offsets.Day()
                 if ppy_val == 52:
-                    return offsets.Week()
+                    return offsets.Week(weekday=returns_df.index[0].weekday())
                 if ppy_val == 12:
                     return offsets.MonthEnd()
                 if ppy_val == 4:
@@ -704,11 +706,12 @@ def validate_and_align_multi_asset_inputs_v2(
 
     """
 
-    # Apply date filters to all relevant DataFrames/Series
+    # Keep events between the preceding close and the first selected close.
+    original_index = returns_df.index
+    if cashflows_df is not None:
+        cashflows_df = cashflows_df.copy()
     if start_date:
         returns_df = returns_df[returns_df.index >= pd.to_datetime(start_date)]
-        if cashflows_df is not None:
-            cashflows_df = cashflows_df[cashflows_df.index >= pd.to_datetime(start_date)]
         if cpi_series is not None:
             #cpi_series = cpi_series[cpi_series.index >= pd.to_datetime(start_date)]
             #if cpi_series is not None:
@@ -796,10 +799,10 @@ def validate_and_align_multi_asset_inputs_v2(
         if len(returns_df.columns) == 1:
             # treat the single-column DataFrame or Series case
             if isinstance(cashflows_df, pd.Series):
-                cashflows_df = cashflows_df.to_frame(name='Cashflows')
+                cashflows_df = cashflows_df.to_frame(name=returns_df.columns[0])
             elif isinstance(cashflows_df, pd.DataFrame) and len(cashflows_df.columns) == 1:
                 # dot not change original column name if DataFrame has a single column
-                cashflows_df.columns = cashflows_df.columns
+                cashflows_df.columns = returns_df.columns
             else:
                 raise ValueError("When returns_df has a single column, cashflows_df must be a single-column DataFrame or Series")
 
@@ -831,61 +834,14 @@ def validate_and_align_multi_asset_inputs_v2(
             # Ensure numeric dtype
             cashflows_df = cashflows_df.astype(float)
         else:
-            # Map cashflows into returns_df periods using grouping by the returns frequency
-            ppy = _infer_frequency_v1(returns_df)
-            # Map ppy -> pandas freq alias (simple mapping consistent with _infer_frequency)
-            # Map ppy -> pandas freq alias (use standard aliases; prefer business-day 'B' for 252)
-            def _ppy_to_offset(ppy_val: int):
-                """Return a pandas offset object appropriate for the inferred periods-per-year.
-
-                Always return an offsets.BaseOffset (or similar) so it can be used
-                directly with pd.Grouper(freq=offset, ...).
-                """
-                if ppy_val == 252:
-                    return offsets.BusinessDay()
-                if ppy_val == 365:
-                    return offsets.Day()
-                if ppy_val == 52:
-                    return offsets.Week()
-                if ppy_val == 12:
-                    return offsets.MonthEnd()
-                if ppy_val == 4:
-                    return offsets.QuarterEnd()
-                if ppy_val == 1:
-                    return offsets.YearEnd()
-                # default fallback: month-end
-                return offsets.MonthEnd()
-
-            target_freq = _ppy_to_offset(ppy)
-
-            # Sort and coalesce duplicate timestamps in cashflows (sum duplicates)
-            cashflows_df = cashflows_df.sort_index()
-            if cashflows_df.index.has_duplicates:
-                cashflows_df = cashflows_df.groupby(cashflows_df.index).sum()
-
-            # Frequency-aware buffer (smaller than 1 year for higher-frequency data)
-            if ppy in (252, 365):
-                buffer_days = 14
-            elif ppy == 52:
-                buffer_days = 21
-            elif ppy == 12:
-                buffer_days = 92
-            elif ppy == 4:
-                buffer_days = 180
-            else:
-                buffer_days = 366
-
-            # Drop cashflow rows that are completely outside the returns range (with buffer)
-            start_ret, end_ret = returns_df.index[0], returns_df.index[-1]
-            mask_in_range = (cashflows_df.index >= start_ret - pd.Timedelta(days=buffer_days)) & (cashflows_df.index <= end_ret + pd.Timedelta(days=buffer_days))
-            if not mask_in_range.all():
-                cashflows_df = cashflows_df.loc[mask_in_range]
-
-            # Group by target periods (label at period end) and sum events in each bucket
-            grouped = cashflows_df.groupby(pd.Grouper(freq=target_freq, label='right', closed='right')).sum()
-
-            # Reindex grouped result to returns_df.index and fill zeros
-            cashflows_df = grouped.reindex(returns_df.index).fillna(0.0).astype(float)
+            # Sum each event once, into the next observed close (including holidays).
+            first = returns_df.index[0]
+            opening = _opening_date(original_index, first, ppy)
+            events = cashflows_df.loc[(cashflows_df.index > opening) &
+                                      (cashflows_df.index <= returns_df.index[-1])]
+            buckets = returns_df.index.searchsorted(events.index)
+            grouped = events.groupby(returns_df.index.take(buckets)).sum()
+            cashflows_df = grouped.reindex(returns_df.index, fill_value=0.0).astype(float)
 
     # Validate cpi_series if present
     diagnostics = {}
@@ -1180,6 +1136,44 @@ def align_rf_to_returns(rf_series: pd.Series, returns_index: pd.DatetimeIndex, a
 # === Wealth & Yield Computation ===
 
 # (TESTED)
+def _income(df, asset_type, column, principal, capital):
+    """Convert payments to currency for the holdings at the start of the window."""
+    payment = df[column]
+    if not np.isfinite(payment).all():
+        raise ValueError("Income payments must be finite")
+    if asset_type == "equity":
+        if not payment.ne(0).any():
+            return payment
+        if "Price" not in df:
+            raise ValueError("Per-share dividends require Price, not a normalized Price Index.")
+        price = df["Price"].iloc[0] / (1 + df["Price Monthly Return"].iloc[0])
+        if not np.isfinite(price) or price <= 0:
+            raise ValueError("Invalid acquisition price")
+        return payment * (capital / price)
+    if asset_type == "fixed_income" and "Coupon" in df:
+        if not np.isfinite(df["Coupon"]).all():
+            raise ValueError("Coupon rates must be finite")
+        return df["Coupon"] * principal.shift(1, fill_value=capital)
+    if asset_type == "cash":
+        for rate in ("Rate", "Monthly Rate (decimal)"):
+            if rate in df:
+                return df[rate] * capital
+    # Legacy unit income tables use the principal level as reference capital.
+    reference = df.attrs.get("initial_investment", df["Principal Index"].iloc[0])
+    if not np.isfinite(reference) or reference <= 0:
+        raise ValueError("A positive income reference amount is required")
+    return payment * (capital / reference)
+
+
+def _opening_date(index, first, ppy):
+    prior = index[index < first]
+    if len(prior):
+        return prior[-1]
+    step = {1: pd.offsets.YearEnd(), 4: pd.offsets.QuarterEnd(), 12: pd.offsets.MonthEnd(), 52: pd.Timedelta(days=7),
+            365: pd.Timedelta(days=1), 252: pd.offsets.BDay()}
+    return first - step.get(ppy, pd.Timedelta(days=1))
+
+
 def _calculate_wealth_path(returns: pd.Series, initial_wealth: float = 1.0, include_anchor: bool = True) -> pd.Series:
     """
     Calculate a wealth path under Month-End (ME) convention using a numerically stable schema.
@@ -1281,7 +1275,7 @@ def compute_real_wealth_path(
     # Validate CPI
     if cpi_series is None:
         raise ValueError("CPI series must be provided for real returns calculation.")
-    if cpi_series.isnull().any():
+    if not np.isfinite(cpi_series).all():
         raise ValueError("CPI series has missing values for some dates in the wealth path. Cannot calculate real returns without complete CPI data.")
     if (cpi_series <= 0).any():
         raise ValueError("CPI values must be positive")
@@ -1337,7 +1331,7 @@ def compute_real_wealth_path(
     return real_wealth, base_date, cpi_source
 
 # (TESTED)
-def _compute_yields(principal_df, sleeves_df, cashflows_df, drifted_weights, weights_aligned, yield_basis="sleeve"):
+def _compute_yields(principal_df, sleeves_df, cashflows_df, drifted_weights, weights_aligned, yield_basis="sleeve", initial_wealth=None):
     """
     Compute per-asset and portfolio yield for the accumulated strategy.
     yield_basis: "sleeve" (default, conservative) or "principal" (risk capital only).
@@ -1362,13 +1356,9 @@ def _compute_yields(principal_df, sleeves_df, cashflows_df, drifted_weights, wei
     if isinstance(cashflows_df, pd.Series):
         cashflows_df = cashflows_df.to_frame(name="Asset")
         single_asset = True
-    # If all are DataFrames but single-asset, also standardize column names
-    if not single_asset and principal_df.shape[1] == 1:
-        principal_df.columns = ["Asset"]
-        sleeves_df.columns = ["Asset"]
-        cashflows_df.columns = ["Asset"]
-
     denom = sleeves_df.shift(1) if yield_basis == "sleeve" else principal_df.shift(1)
+    if initial_wealth is not None:
+        denom.iloc[0] = initial_wealth * weights_aligned
     per_asset_yield = cashflows_df.divide(denom).replace([np.inf, -np.inf], np.nan).fillna(0.0).infer_objects(copy=False)
 
     # Handle single-asset case: weights/drifted_weights may be None or scalars
@@ -1488,6 +1478,10 @@ def detect_asset_type(df: pd.DataFrame) -> str:
     """
     columns = set(df.columns)
 
+    if "Rate" in columns and "Principal Monthly Return" in columns:
+        return "cash"
+    if "Coupon" in columns and "Principal Monthly Return" in columns:
+        return "fixed_income"
     # Check for equity specific columns
     if 'Dividend' in columns or 'Price+Div' in str(columns):
         return 'equity'
@@ -1599,61 +1593,16 @@ def extract_return_series(
     # Extract correct return series based on strategy and asset type
     if strategy == 'total_return':
         return_col = 'Total Monthly Return'
-    elif strategy == 'accumulated':
-        if asset_type == 'equity':
-            # For equities in accumulated strategy:
-            # 1. Return price returns only (no reinvestment of dividends)
-            # 2. Dividends will be accumulated separately like cash interest/bond coupons
-            return df['Price Monthly Return']
-        elif asset_type == 'fixed_income':
-            # For bonds in accumulated strategy:
-            # 1. Return principal returns only (no compounding of coupons)
-            # 2. Coupons will be accumulated separately like cash interest
-            return df['Principal Monthly Return']
-        elif asset_type == 'cash':
-            # For cash in accumulated strategy:
-            # Principal stays constant (returns are 0)
-            # Interest accumulates separately in 'Accumulated Interest ($)'
-            return df['Principal Monthly Return']
-        else:
-            raise ValueError(f"Unsupported asset type {asset_type} for accumulated strategy")
-    else:  # basic
-        if asset_type == 'equity':
-            return_col = 'Price Monthly Return'
-        elif asset_type == 'cash':
-            # For cash in basic strategy, principal is constant
-            return pd.Series(0, index=df.index, name='Principal Monthly Return')
-        elif asset_type == 'fixed_income':
-            return_col = 'Principal Monthly Return'
-        else:
-            raise ValueError(f"Unsupported asset type {asset_type} for basic strategy")
-        
-    # Get nominal returns
-    if 'return_col' in locals():
-        returns = df[return_col].copy()
-    
-    # Apply CPI adjustment if requested and available
-    if real_returns and 'CPI' in df.columns:
-        cpi = df['CPI'].copy()
-        
-        # Calculate month-over-month CPI changes
-        cpi_factor = cpi / cpi.shift(1)
-        
-        # For the first month, use the actual CPI ratio instead of NaN
-        if pd.isna(cpi_factor.iloc[0]) and len(cpi) >= 2:
-            cpi_factor.iloc[0] = cpi.iloc[1] / cpi.iloc[0]
-        
-        # Calculate real returns
-        returns = (1 + returns) / cpi_factor - 1
-        
-        # For cash-like instruments with constant principal:
-        # Real return = -inflation_rate
-        if asset_type in ['cash', 'fixed_income'] and strategy in ['basic', 'accumulated']:
-            returns = -1 * (cpi_factor - 1)
-            
-            # Replace any remaining NaNs with 0 for constant principal case
-            returns = returns.fillna(0)
-        
+    elif strategy in ("basic", "accumulated"):
+        # The engine adds accumulated income separately to the capital path.
+        return_col = "Price Monthly Return" if "Price Monthly Return" in df else "Principal Monthly Return"
+    else:
+        raise ValueError(f"Unknown strategy: {strategy}")
+    returns = df[return_col].copy()
+    if real_returns and "CPI" in df:
+        cpi = df["CPI"]
+        inflation = cpi / cpi.shift(1, fill_value=cpi.iloc[0])
+        returns = (1 + returns) / inflation - 1
     return returns
 
 
@@ -1724,14 +1673,14 @@ def compute_summary_layers_single(
 
     # 2) Accumulated-specific diagnostics
     if (strategy or "").lower() == "accumulated" and principal_path is not None and acc_cashflow is not None:
-        period_cf = acc_cashflow.diff().fillna(0.0).infer_objects(copy=False)
+        period_cf = acc_cashflow.diff().fillna(acc_cashflow.iloc[0]).infer_objects(copy=False)
         layers["Period Cashflow ($)"] = period_cf
         layers[_nominal_yield_col(asset_type)] = safe_div(period_cf, principal_path)
 
         if real_returns and cpi_used is not None:
             # Period CPI deflation for yields
-            real_cf = safe_div(period_cf, cpi_used)
-            real_pr = safe_div(principal_path, cpi_used)
+            real_cf = period_cf * safe_div(real_wealth, wealth)
+            real_pr = principal_path * safe_div(real_wealth, wealth)
             layers[_real_yield_col(asset_type)] = safe_div(real_cf, real_pr)
             layers["Period Cashflow (real $)"] = real_cf
 
@@ -1771,16 +1720,16 @@ def compute_summary_layers_multi(
 
     # 2) Accumulated portfolio yields (if the engine exposes them)
     if strategy == "accumulated":
-        principal_path = result_dict.get("Principal Path", None)
-        acc_cashflow = result_dict.get("Accumulated Cashflow", None)
+        principal_path = result_dict.get("Principal Path", result_dict.get("Portfolio Capital"))
+        acc_cashflow = result_dict.get("Accumulated Cashflow", result_dict.get("Cumulative Cash"))
         if isinstance(principal_path, pd.Series) and isinstance(acc_cashflow, pd.Series):
-            period_cf = acc_cashflow.diff().fillna(0.0)
+            period_cf = acc_cashflow.diff().fillna(acc_cashflow.iloc[0])
             layers["Period Cashflow ($)"] = period_cf
             layers["Nominal Income Yield"] = safe_div(period_cf, principal_path)
 
             if real_returns and cpi_used is not None:
-                real_cf = safe_div(period_cf, cpi_used)
-                real_pr = safe_div(principal_path, cpi_used)
+                real_cf = period_cf * safe_div(real_wealth, wealth)
+                real_pr = principal_path * safe_div(real_wealth, wealth)
                 layers["Real Income Yield"] = safe_div(real_cf, real_pr)
                 layers["Period Cashflow (real $)"] = real_cf
 

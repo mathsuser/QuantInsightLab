@@ -8,13 +8,19 @@ Suppose I had invested a given amount in the S&P 500. How much would I have toda
 
 These are three different questions. In QuantInsightLab, I explored them as I was learning about returns, portfolio construction and the estimation of risk. The [research map](docs/research/research_index.md) follows each question from the notes to the implementation and the examples.
 
-The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04 has since completed offline verification. The other studies remain open for individual review.
+The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01 and Q03 have since completed offline verification. The other studies remain open for individual review.
 
 ### Q04 · How do we get from prices to returns?
 
 *Phase 1 · AI-assisted reading notes*
 
 A share rises from $100 to $110 and pays a $2 dividend. Did we earn 10% or 12%? Start with the [worked example](docs/compute_returns_universal_guide.md), then follow the [acquisition and caching workflow](docs/universal_fetcher_guide.md). The [offline results](docs/research/research_index.md#q04-offline-verification) explain which calculations were checked.
+
+### Q01 and Q03 · What becomes of the income?
+
+*Phase 2 · AI-assisted reading notes*
+
+I buy ten shares and receive $20 in dividends. If I keep the money in cash, how much will I have at the end of the second month? What changes if I buy more shares? Follow the [three wealth paths and the two buy-and-hold engines](docs/bhn_backtest/wealth_and_buy_and_hold.md). Then compare the [offline verification results](docs/research/research_index.md#q01-and-q03-offline-verification) with the historical examples.
 
 ### Running the examples
 
@@ -38,6 +44,8 @@ The last command lists tests without running them. Some tests request live price
 The original project includes the research notes, code, notebooks and historical tests. During Phase 0, AI assistance was used for the uv configuration, two module import corrections, pytest discovery, verification and documentation. The existing tests were retained. No new financial calculations or tests were added in this phase.
 
 **Phase 1 · AI-assisted corrections and AI-generated regression tests.** The original acquisition design, manual Colab cache workflow and financial conventions were retained. AI assistance covered acquisition safeguards, cache and return corrections, historical test repairs, [pipeline regressions](tests/returns_fetcher/test_q04_pipeline.py), [numerical tests](tests/compute_returns_universal/test_q04_conventions.py), verification and the labeled documentation updates.
+
+**Phase 2 · AI-assisted corrections and AI-generated regression tests.** I developed the historical wealth studies, the two backtesting engines and the original educational examples. AI assistance covered corrections to the calculations, alignment, summaries and notebook inputs, updates to existing tests, the [new regression suite](tests/strategy/buy_and_hold/test_phase2_regressions.py), offline verification and the labeled Phase 2 notes.
 
 ---
 

@@ -86,8 +86,8 @@ def test_single_asset_backtest_summary_cash():
     }, index=idx)
     summary = stats.single_asset_backtest_summary(df, asset_label="cash")
     row = summary.iloc[0]
-    assert row["Volatility (%)"] == 0
-    assert row["Sharpe Ratio"] == "n/a"
+    assert row["Annualized Vol"] == 0
+    assert row["Annualised Sharpe Ratio"] == "n/a"
     assert row["Max Drawdown"] == 0
 
 def test_single_asset_backtest_summary_time_varying_rf():
@@ -100,10 +100,12 @@ def test_single_asset_backtest_summary_time_varying_rf():
         "Monthly Return": [0.02]*12,
         "Nominal Wealth": np.cumprod([1.02]*12)
     }, index=idx)
-    rf_series = pd.Series([0.01]*12, index=idx)
+    rf_series = pd.Series([0.01, 0.005]*6, index=idx)
     summary = stats.single_asset_backtest_summary(df, asset_label="bond", rf_series=rf_series)
     row = summary.iloc[0]
-    assert np.isfinite(row["Sharpe Ratio"]) or row["Sharpe Ratio"] == "n/a" or np.isnan(row["Sharpe Ratio"])
+    excess = df['Monthly Return'] - rf_series
+    assert summary.attrs['rf_mode'] == 'time-varying'
+    assert np.isclose(row['Annualised Sharpe Ratio'], excess.mean()/excess.std()*np.sqrt(12), atol=5e-5)
 
 def test_summary_stats_output():
     """summary_stats returns DataFrame with correct columns and metadata."""
@@ -116,7 +118,7 @@ def test_summary_stats_output():
     }, index=idx)
     out = stats.summary_stats(df)
     assert "Asset" in out.columns
-    assert "Sharpe Ratio" in out.columns
+    assert "Annualised Sharpe Ratio" in out.columns
     assert hasattr(out, "attrs")
     assert "rf_mode" in out.attrs
 

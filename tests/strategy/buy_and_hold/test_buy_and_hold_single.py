@@ -28,6 +28,7 @@ def test_run_single_asset_accumulated_strategy_equity():
     df = pd.DataFrame({
         'Price Monthly Return': [0.01, 0.02, 0.03],
         'Price Index': [50, 51, 52],
+        'Price': [50.5, 51.51, 53.0553],
         'Dividend': [0, 1, 1],
     }, index=idx)
     initial_wealth = 100.0
@@ -128,6 +129,7 @@ def test_run_static_backtest_accumulated_equity():
     df = pd.DataFrame({
         'Price Monthly Return': [0.01, 0.02, 0.03],
         'Price Index': [100, 101, 103.02],
+        'Price': [101, 103.02, 106.1106][:len(dates)],
         'Dividend': [0, 1, 1],
         'Price+Div Nominal Wealth ($)': [100, 102, 105]
     }, index=dates)
@@ -253,6 +255,7 @@ def test_run_static_backtest_accumulated_single_asset_metadata():
     df = pd.DataFrame({
         'Price Monthly Return': [0.01, 0.02],
         'Price Index': [100, 101],
+        'Price': [101, 103.02, 106.1106][:len(dates)],
         'Dividend': [0, 1],
         'Price+Div Nominal Wealth ($)': [100, 102]
     }, index=dates)
@@ -274,7 +277,8 @@ def test_run_static_backtest_accumulated_resets_cashflow():
     df = pd.DataFrame({
         'Price Monthly Return': [0.01, 0.02, 0.03],
         'Price Index': [100, 101, 103.02],
-        'Dividend': [10, 1, 2],  # Should be reset to [0, 1, 3] after cumsum
+        'Price': [101, 103.02, 106.1106][:len(dates)],
+        'Dividend': [10, 1, 2],
     }, index=dates)
     result = run_static_backtest(df, initial_wealth=100, strategy='accumulated', return_summary=True)
     # Principal path: 100 * (1+0.01) = 101, 101 * (1+0.02) = 103.02, 103.02 * (1+0.03) = 106.1106

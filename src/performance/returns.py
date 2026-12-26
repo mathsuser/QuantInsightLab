@@ -550,7 +550,15 @@ def compute_total_return(
         df[cols['inputs']['dividend']] = 0.0
 
     # Set initial investment
-    initial_price = initial_investment if initial_investment is not None else df[cols['inputs']['price']].iloc[0]
+    purchase_price = df[cols['inputs']['price']].iloc[0]
+    if not np.isfinite(purchase_price) or purchase_price <= 0:
+        raise ValueError("A positive initial price is required.")
+    initial_price = initial_investment if initial_investment is not None else purchase_price
+    if not np.isfinite(initial_price) or initial_price <= 0:
+        raise ValueError("Initial investment must be positive")
+    shares = initial_price / purchase_price
+    # The first quote is the acquisition valuation, before any earned income.
+    df.loc[df.index[0], cols['inputs']['dividend']] = 0.0
 
     # === CPI Normalization (Common across strategies) ===
     cpi_latest = df[cpi_col].iloc[-1]
@@ -568,7 +576,7 @@ def compute_total_return(
             (df[cols['inputs']['price']] + df[cols['inputs']['dividend']]) / df['Prev Price'] - 1
         ).astype(float)
         # Set first return to 0.0 to avoid NaN
-        df[cols['total_return']['return_col']].iloc[0] = 0.0
+        df.loc[df.index[0], cols['total_return']['return_col']] = 0.0
         # Calculate wealth path using stable method
         nominal_wealth = _calculate_wealth_path(
             returns=df[cols['total_return']['return_col']],  # Use return_col for consistency
@@ -588,10 +596,10 @@ def compute_total_return(
     elif strategy == "accumulated":
         # Calculate price-only return
         df[cols['accumulated']['return_col']] = (
-            df[cols['inputs']['price']].pct_change()
+            df[cols['inputs']['price']].pct_change(fill_method=None)
         ).astype(float)
         # Set first return to 0.0 to avoid NaN
-        df[cols['accumulated']['return_col']].iloc[0] = 0.0
+        df.loc[df.index[0], cols['accumulated']['return_col']] = 0.0
         # Calculate price wealth path using stable method
         price_wealth = _calculate_wealth_path(
             returns=df[cols['accumulated']['return_col']],  # Use consistent column name
@@ -602,7 +610,7 @@ def compute_total_return(
         df[cols['accumulated']['index']] = price_wealth / initial_price
         # Calculate accumulated dividends (not reinvested)
         df[cols['accumulated']['income_accumulated']] = (
-            df[cols['inputs']['dividend']].cumsum() * initial_price
+            df[cols['inputs']['dividend']].cumsum() * shares
         )
         # Calculate total wealth (price appreciation + accumulated dividends)
         df[cols['accumulated']['nominal_wealth']] = (
@@ -618,10 +626,10 @@ def compute_total_return(
     elif strategy == "basic":
         # Calculate price-only return
         df[cols['basic']['return_col']] = (
-            df[cols['inputs']['price']].pct_change()
+            df[cols['inputs']['price']].pct_change(fill_method=None)
         ).astype(float)
         # Set first return to 0.0 to avoid NaN
-        df[cols['basic']['return_col']].iloc[0] = 0.0
+        df.loc[df.index[0], cols['basic']['return_col']] = 0.0
         # Calculate price wealth path using stable method
         price_wealth = _calculate_wealth_path(
             returns=df[cols['basic']['return_col']],  # Use consistent column name
@@ -633,7 +641,7 @@ def compute_total_return(
         df[cols['basic']['index']] = price_wealth / initial_price
         # Track dividend income (but don't add to wealth)
         df[cols['basic']['income_current']] = (
-            df[cols['inputs']['dividend']] * initial_price
+            df[cols['inputs']['dividend']] * shares
         )
         # Calculate real wealth (price-only)
         df[cols['basic']['real_wealth']] = (
@@ -700,6 +708,9 @@ def compute_total_return(
         if asset_label:
             valid_cols.append('Asset')
         result_df = df[valid_cols]
+
+    result_df.attrs["valuation_date"] = df.index[0]
+    result_df.attrs["initial_investment"] = initial_price
 
     if generate_metadata:
         source_info = {
@@ -808,8 +819,9 @@ def compute_cash_return(
         df[cols['accumulated']['index']] = 1.0
         
         # Calculate accumulated interest
+        df[cols['basic']['income_current']] = df[cols['inputs']['rate']] * initial_investment
         df[cols['accumulated']['income_accumulated']] = (
-            (df[cols['inputs']['rate']] * initial_investment).cumsum()
+            df[cols['basic']['income_current']].cumsum()
         )
         
         # Total wealth = Principal + Accumulated Interest
@@ -856,9 +868,9 @@ def compute_cash_return(
         df[wealth_col] / initial_investment - 1
     )
     df[cols['metrics']['real_cumulative']] = (
-        df[real_wealth_col] / df[real_wealth_col].iloc[0] - 1
+        df[real_wealth_col] / (initial_investment / df[cols['inflation']['cpi_normalized']].iloc[0]) - 1
     )
-    
+
     # Calculate effective annual rate
     df[cols['metrics']['effective_rate']] = (
         (1 + df[cols['inputs']['rate']]).rolling(window=12).apply(np.prod) - 1
@@ -890,6 +902,8 @@ def compute_cash_return(
         if asset_label:
             valid_cols = valid_cols + ["Asset"]
         result_df = df[valid_cols]
+
+    result_df.attrs["initial_investment"] = initial_investment
 
     if generate_metadata:
         source_info = {
@@ -968,8 +982,11 @@ def compute_bond_return(
     if strategy not in BOND_RETURN_TYPES:
         raise ValueError(f"strategy must be one of {list(BOND_RETURN_TYPES.keys())}")
     
+    strategy = LEGACY_RETURN_TYPES.get(strategy, strategy)
     # Initialize core data for Shiller's method
-    yields = df[yield_col]
+    yields = df[yield_col].astype(float)
+    if not np.isfinite(yields).all() or (yields <= -1).any():
+        raise ValueError("Monthly yields must be finite and greater than -1")
     bond_returns = [0.0]
     bond_prices = [1.0]  # Starting at par
 
@@ -980,7 +997,7 @@ def compute_bond_return(
 
     # === Core Shiller Bond Calculations (Same for all strategies) ===
     # Calculate price changes and coupon income using Shiller's method
-    for t in range(1, len(yields) - 1):
+    for t in range(len(yields) - 1):
         y_t = yields.iloc[t]      # Current yield
         y_t1 = yields.iloc[t + 1] # Next period yield
         r = y_t1                  # Discount rate
@@ -1008,19 +1025,17 @@ def compute_bond_return(
         bond_returns.append(R_t)
         bond_prices.append(price_t1)
 
-    # Complete the series
-    bond_returns.append(np.nan)
-    bond_prices.append(np.nan)
-    
-    # Store base calculations
+    # Store one observation per valuation date.
     df[cols['inputs']['price']] = pd.Series(bond_prices, index=df.index)
     df[cols['inputs']['yield']] = yields
-    df[cols['inputs']['coupon']] = yields / 12  # Monthly coupon rate
+    # Monthly decimal yield at purchase, paid at the next valuation.
+    df[cols['inputs']['coupon']] = yields.shift(1, fill_value=0.0)
+    # Roll sale proceeds only. Coupons are paid on the opening principal.
+    opening = pd.Series(bond_prices, index=df.index).cumprod().shift(1, fill_value=1.0)
+    coupon_cash = df[cols['inputs']['coupon']] * opening * initial_investment
+    if strategy in ('basic', 'accumulated'):
+        df[cols['basic']['income_current']] = coupon_cash
 
-    # Handle legacy strategy names
-    if strategy in LEGACY_RETURN_TYPES:
-        strategy = LEGACY_RETURN_TYPES[strategy]
-        
     # === Strategy 1: Total Return (Full Reinvestment) ===
     if strategy == "total_return":
         # Store monthly returns (price + coupon)
@@ -1056,7 +1071,7 @@ def compute_bond_return(
         
         # Calculate accumulated coupons (not reinvested)
         df[cols['accumulated']['income_accumulated']] = (
-            df[cols['inputs']['coupon']].cumsum() * initial_investment
+            coupon_cash.cumsum()
         )
         
         # Total wealth = Principal + Accumulated Coupons
@@ -1083,10 +1098,7 @@ def compute_bond_return(
         price_wealth = (1 + df[cols['basic']['return_col']]).cumprod() * initial_investment
         df[cols['basic']['index']] = price_wealth / initial_investment
         
-        # Store monthly coupon income
-        df[cols['basic']['income_current']] = (
-            df[cols['inputs']['coupon']] * initial_investment
-        )
+        # Monthly coupon income is already based on the opening principal.
         
         # Store wealth (principal only)
         df[cols['basic']['nominal_wealth']] = price_wealth
@@ -1136,6 +1148,9 @@ def compute_bond_return(
             valid_cols = valid_cols + ["Asset"]
         result_df = df[valid_cols]
 
+    result_df.attrs["valuation_date"] = df.index[0]
+    result_df.attrs["initial_investment"] = initial_investment
+
     if generate_metadata:
         source_info = {
             "name": "User Provided",
@@ -1161,3 +1176,26 @@ def compute_bond_return(
         return result_df, metadata
     
     return result_df
+
+
+def historical_return_tables(asset_data):
+    """Recalculate the notebook tables in memory, leaving archived files intact."""
+    tables = dict(asset_data)
+    for key in ("sp500", "btc", "gold", "treasury", "cash"):
+        raw = asset_data.get(key)
+        if raw is None:
+            raise ValueError(f"Missing monthly input for {key}")
+        calculate = {"treasury": compute_bond_return, "cash": compute_cash_return}.get(key, compute_total_return)
+        field = "Price" if calculate is compute_total_return else "Monthly Rate (decimal)"
+        options = {"dividend_col": "Dividend"} if key == "sp500" else {}
+        required = [field, "CPI", *options.values()]
+        # Only an incomplete last quote can be dropped, never an interior month.
+        if not raw.empty and raw[required].iloc[-1].isna().any():
+            raw = raw.iloc[:-1]
+        if raw.empty or not np.isfinite(raw[required].to_numpy(dtype=float)).all():
+            raise ValueError(f"Incomplete monthly input for {key}")
+        parts = [calculate(raw, field, "CPI", initial_investment=1.0, strategy=strategy, **options)
+                 for strategy in ("basic", "accumulated", "total_return")]
+        combined = pd.concat(parts, axis=1)
+        tables[key + "_returns"] = combined.loc[:, ~combined.columns.duplicated()].copy()
+    return tables

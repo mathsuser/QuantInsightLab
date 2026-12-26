@@ -369,7 +369,7 @@ def calculate_drawdown(returns: pd.Series) -> pd.DataFrame:
     if r.empty:
         return pd.DataFrame(columns=["wealth_index", "previous_peaks", "drawdown"])
     wealth = (1.0 + r).cumprod()
-    peaks = wealth.cummax()
+    peaks = wealth.cummax().clip(lower=1.0)
     dd = wealth / peaks - 1.0
     return pd.DataFrame({"wealth_index": wealth, "previous_peaks": peaks, "drawdown": dd})
 
@@ -487,12 +487,13 @@ def single_asset_backtest_summary(
     if end_date:
         df = df[df.index <= pd.to_datetime(end_date)]
 
+    if wealth_col == "Nominal Wealth" and wealth_col not in df and "Nominal Wealth ($)" in df:
+        wealth_col = "Nominal Wealth ($)"
     returns = df[return_col].dropna()
     wealth = df[wealth_col].dropna()
 
-    # Detect cash asset by label or by near-zero volatility
-    _cash_tol = 1e-8
-    is_cash = asset_label.lower() in ["cash", "rf", "risk-free", "cash (rf)"] or (abs(returns.std()) < _cash_tol)
+    # Low dispersion alone does not identify a cash account.
+    is_cash = asset_label.lower() in ["cash", "rf", "risk-free", "cash (rf)"] and returns.std() < 1e-8
 
     cagr = calculate_cagr(returns, periods_per_year=periods_per_year)
     if is_cash:
@@ -514,8 +515,8 @@ def single_asset_backtest_summary(
             rf_mode = "constant"
         skew = skewness(returns)
         kurt = kurtosis(returns)
-        var = var_historic(returns, level=var_alpha)
-        cvar = cvar_historic(returns, level=var_alpha)
+        var = var_historic(returns, level=100 * var_alpha)
+        cvar = cvar_historic(returns, level=100 * var_alpha)
         drawdown = calculate_drawdown(returns)
         max_dd = drawdown["drawdown"].min() if "drawdown" in drawdown else np.nan
 
@@ -526,7 +527,7 @@ def single_asset_backtest_summary(
         if not real_wealth.empty:
             final_real_wealth = real_wealth.iloc[-1]
 
-    years_invested = (df.index[-1] - df.index[0]).days / 365.25 if not df.empty else np.nan
+    years_invested = len(returns) / periods_per_year
 
     # Align single-asset summary keys/units with portfolio `summary_stats`
     var_name = f"VaR_{int(var_alpha*100)}%"
@@ -624,7 +625,7 @@ def summary_stats(r: pd.DataFrame,
         s = col.dropna()
         if s.empty:
             return np.nan
-        return (s.index.max() - s.index.min()).days / 365.25
+        return len(s) / periods_per_year
 
     def _final_nominal_wealth(col: pd.Series) -> float:
         s = col.dropna()

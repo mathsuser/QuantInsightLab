@@ -364,7 +364,7 @@ def test_run_static_backtest_multi_asset_accumulated_real_returns():
         weights=weights,
         initial_wealth=initial_wealth,
         strategy='accumulated',
-        cashflows_df=cashflows_df,
+        cashflows_df=cashflows_df, unit='per portfolio',
         real_returns=True,
         cpi_series=cpi,
         return_summary=True
@@ -491,6 +491,7 @@ def test_cpi_provenance_external_series_multi_asset():
         weights=weights,
         initial_wealth=initial_wealth,
         strategy='accumulated',
+        unit='per portfolio',
         cashflows_df=pd.DataFrame({'A':[0.5,0.5,0.5],'B':[0.2,0.2,0.2]}, index=dates),
         real_returns=True,
         cpi_series=cpi,
@@ -513,11 +514,7 @@ def test_cpi_provenance_external_series_multi_asset():
 
 
 def test_run_multi_asset_accumulated_per_share_scaling():
-    """Verify that when `unit='per share'` the engine scales per-share cashflows to portfolio currency
-    by inferring implied units from the principal sleeve initial level. This test constructs a simple
-    two-asset example where the implied units compute to 1.0 so per-share cashflows should be
-    used directly as portfolio currency amounts (i.e., no further scaling change beyond units=1).
-    """
+    """One share of each asset gives the sum of their cash payments."""
     dates = pd.date_range("2020-01-31", periods=3, freq="ME")
     returns_df = pd.DataFrame({'A': [0.0, 0.01, 0.02], 'B': [0.0, 0.0, 0.01]}, index=dates)
     # per-share cashflows (e.g., $1 per share each period)
@@ -525,8 +522,6 @@ def test_run_multi_asset_accumulated_per_share_scaling():
     weights = pd.Series({'A': 0.6, 'B': 0.4})
     initial_wealth = 1000.0
 
-    # When returns at first period are zero and principal_df is computed with alloc_currency = weight*initial_wealth,
-    # the implied_units = alloc_currency / principal_df.iloc[0] should equal 1.0 and scaling leaves cashflows unchanged.
     result = _run_multi_asset_accumulated_strategy(
         returns_df=returns_df,
         cashflows_df=cashflows_df,
@@ -534,7 +529,7 @@ def test_run_multi_asset_accumulated_per_share_scaling():
         initial_wealth=initial_wealth,
         strategy_label='accumulated',
         yield_basis='sleeve',
-        unit='per portfolio'  # internally treated as 'per share' with implied units = 1.0
+        unit='per share', acquisition_prices=weights * initial_wealth
     )
 
     # Extract period cashflow (engine returns Period Cashflow with anchor prepended)
@@ -651,10 +646,7 @@ def test_run_static_backtest_multi_asset_accumulated_full():
         'AssetB': [0.5, 0.5, 0.5, 0.5],
         'AssetC': [0.2, 0.2, 0.2, 0.2],
     }, index=dates)
-    # Engine expects caller-provided cashflows to be anchored; it subtracts the
-    # first-row start_vals before converting cumulative->period deltas. To avoid
-    # accidental zeroing in tests, set the first-row to zeros to represent an
-    # anchor point and provide per-period deltas in subsequent rows.
+    # No income on the first date of this fixture.
     cashflows_df.iloc[0] = 0.0
 
     weights = pd.Series({'AssetA': 0.5, 'AssetB': 0.3, 'AssetC': 0.2})
@@ -667,6 +659,7 @@ def test_run_static_backtest_multi_asset_accumulated_full():
         strategy='accumulated',
         cashflows_df=cashflows_df,
         return_summary=True,
+        acquisition_prices=weights * initial_wealth,  # one share of each
         track_weights=True, unit='per share', yield_basis='sleeve'
     )
     #print(result)

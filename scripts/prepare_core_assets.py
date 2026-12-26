@@ -235,6 +235,7 @@ def main():
             if col not in combined_cols:
                 btc_combined[col] = df[col]
                 combined_cols.append(col)
+    btc_combined.attrs["valuation_date"] = btc_combined.index[0]
     btc_combined.to_pickle(PATHS['BTC_RETURNS'])
     dl.save_metadata(btc_metadata_all, os.path.join(PATHS['DATA_DIR'], "btc_returns_monthly_metadata.json"))
 
@@ -265,6 +266,7 @@ def main():
             if col not in combined_cols:
                 sp500_combined[col] = df[col]
                 combined_cols.append(col)
+    sp500_combined.attrs["valuation_date"] = sp500_combined.index[0]
     sp500_combined.to_pickle(PATHS['SP500_RETURNS'])
     dl.save_metadata(sp500_metadata_all, os.path.join(PATHS['DATA_DIR'], "sp500_returns_monthly_metadata.json"))
 
@@ -294,6 +296,7 @@ def main():
             if col not in combined_cols:
                 gold_combined[col] = df[col]
                 combined_cols.append(col)
+    gold_combined.attrs["valuation_date"] = gold_combined.index[0]
     gold_combined.to_pickle(PATHS['GOLD_RETURNS'])
     dl.save_metadata(gold_metadata_all, os.path.join(PATHS['DATA_DIR'], "gold_returns_monthly_metadata.json"))
 
@@ -323,6 +326,7 @@ def main():
             if col not in combined_cols:
                 treasury_combined[col] = df[col]
                 combined_cols.append(col)
+    treasury_combined.attrs["valuation_date"] = treasury_combined.index[0]
     treasury_combined.to_pickle(PATHS['TREASURY_RETURNS'])
     dl.save_metadata(treasury_metadata_all, os.path.join(PATHS['DATA_DIR'], "treasury_returns_monthly_metadata.json"))
 
