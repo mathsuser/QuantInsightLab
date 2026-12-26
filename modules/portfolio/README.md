@@ -18,7 +18,7 @@ Aspiring quants, finance students, and advanced retail investors seeking a princ
 - [🧠 Enhanced Mean-Variance Framework](./mean_var_advanced.md)  
   Overview of robust portfolio construction using better inputs, priors, and economic structure.
 - [⚖️ Agnostic Priors for Expected Returns](./agnostic_priors.md)  
-  Optimization under neutral assumptions — GMV, diversification ratio, Treynor ratio formulations.
+  Compare the three priors with equal risk and equal capital allocations in the [worked S&P 100 example](../../docs/agnostic_portfolios.md).
 - [📊 Factor-Based Return Models](./factor_models.md)  
   Introduction to return forecasting using macro, fundamental, and style factors.
 - [🧬 Fama-French Models for Equities](./fama_french_models.md)  

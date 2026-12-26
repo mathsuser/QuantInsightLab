@@ -23,7 +23,7 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 **Q06 · What trade-off between expected return and risk is available?** Follow the [mean-variance notes](../../modules/portfolio/mean_var_core.md), [walkthrough](../../notebooks/portfolio/MVO_walkthrough.ipynb) and [optimization routines](../../src/portfolio/mean_var_utils.py). Compare the [two engines and the investment results](../mean_variance.md) using the same expected returns and covariance matrix.
 
-**Q07 · How can we allocate without specifying expected returns?** Compare the objectives in [Robust MVO, Part 1](../../notebooks/portfolio/MVO_Robust_Part_1.ipynb) with the [optimizer](../../src/estimators/AgnosticOptimizer.py). Minimum variance, maximum diversification and equal risk contributions still depend on estimates of risk.
+**Q07 · How can we allocate without specifying expected returns?** Compare the objectives in [Robust MVO, Part 1](../../notebooks/portfolio/MVO_Robust_Part_1.ipynb) with the [optimizer](../../src/estimators/AgnosticOptimizer.py). The [worked comparison](../agnostic_portfolios.md) explains which rules need market betas and how risk contributions change after purchase.
 
 **Q08 · How sensitive are the results to the covariance estimator?** Continue with [Part 2](../../notebooks/portfolio/MVO_Robust_Part_2.ipynb), the [covariance experiment](../../notebooks/portfolio/covariance_estimator.ipynb) and [estimators](../../src/estimators/CovarianceEstimator.py). Distinguish comparing matrices from comparing the Q06 or Q07 portfolios built with them. The covariance notebook contains a directory deletion operation. Inspect its target before execution.
 
@@ -36,6 +36,10 @@ The Q numbers identify research questions. They do not imply that a study has be
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q07 offline verification
+
+The [four original cases](../../tests/estimators/test_agnostic_optimizer.py) and [33 additional cases](../../tests/estimators/test_q07_regressions.py) passed on Python 3.13.16. All 13 code cells in [Part 1](../../notebooks/portfolio/MVO_Robust_Part_1.ipynb) ran offline and reproduced the saved numerical results. The [repository-wide run](#offline-test-selection) recorded 337 passes including Q07, 16 exclusions and three remaining failures in Q11.
 
 ## Q06 offline verification
 

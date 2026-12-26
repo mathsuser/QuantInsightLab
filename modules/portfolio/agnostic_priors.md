@@ -191,6 +191,8 @@ For asset \( i \):
 
 ## 9. Next Steps & Future Enhancements
 
+The list below records the original research plans. The [worked example and current conventions](../../docs/agnostic_portfolios.md) cover the monthly risk-free series, common weight bounds, numerical checks and the historical comparison. Greater stability remains a research question.
+
 - **Support for Time-Varying Risk-Free Rate:**  
   Extend the framework and documentation to handle a time series of risk-free rates, allowing for more realistic excess return and Sharpe/Treynor ratio calculations.
 

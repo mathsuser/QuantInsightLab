@@ -41,6 +41,8 @@ Author: Fatima Ezzahra Jabiri
 Date: 2025-11-04
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
@@ -71,18 +73,45 @@ class AgnosticOptimizer:
         - market_factor_name: str, name of market factor column in factors_df (required if estimating betas)
         - returns_df: (T,N) DataFrame of asset returns (optional, for beta estimation)
         """
-        self.Sigma = cov_matrix
-        self.N = cov_matrix.shape[0]
+        assets = None
+        if isinstance(cov_matrix, pd.DataFrame):
+            assets = cov_matrix.index
+            if not assets.is_unique or not assets.equals(cov_matrix.columns):
+                raise ValueError("Covariance axes must have matching unique labels")
+        self.Sigma = np.asarray(cov_matrix, dtype=float)
+        if (self.Sigma.ndim != 2 or not len(self.Sigma)
+                or self.Sigma.shape[0] != self.Sigma.shape[1]
+                or not np.isfinite(self.Sigma).all()
+                or not np.allclose(self.Sigma, self.Sigma.T, atol=1e-12, rtol=1e-10)
+                or np.min(np.diag(self.Sigma)) <= 0
+                or np.linalg.eigvalsh(self.Sigma)[0] < -1e-12 * np.max(np.diag(self.Sigma))):
+            raise ValueError("Expected a finite symmetric positive semidefinite covariance with positive variances")
+        self.N = len(self.Sigma)
+        if not 0 <= min_weight <= 1/self.N <= max_weight <= 1:
+            raise ValueError("Infeasible long-only allocation bounds")
         self.min_weight = min_weight
         self.max_weight = max_weight
-        # compute volatilities if not provided
-        if volatilities is None:
-            self.volatilities = np.sqrt(np.diag(self.Sigma))
-        else:
-            self.volatilities = volatilities
+        if returns_df is not None:
+            if (not returns_df.columns.is_unique or len(returns_df.columns) != self.N
+                    or not returns_df.index.is_unique or not np.isfinite(returns_df.values).all()
+                    or (assets is not None and not assets.equals(returns_df.columns))):
+                raise ValueError("Check return observations and covariance asset order")
+            assets = returns_df.columns
 
-        # Store beta-related data for lazy evaluation
-        self._betas = betas
+        def vector(values):
+            if isinstance(values, pd.Series) and assets is not None:
+                if not values.index.is_unique or len(values) != self.N:
+                    raise ValueError("Expected one entry per asset")
+                values = values.reindex(assets)
+            values = np.asarray(values, dtype=float)
+            if values.shape != (self.N,) or not np.isfinite(values).all():
+                raise ValueError("Expected one finite value per asset")
+            return values
+
+        self.volatilities = np.sqrt(np.diag(self.Sigma)) if volatilities is None else vector(volatilities)
+        if (self.volatilities <= 0).any():
+            raise ValueError("Volatilities must be positive")
+        self._betas = None if betas is None else vector(betas)
         self._factors_df = factors_df
         self._market_factor_name = market_factor_name
         self._returns_df = returns_df
@@ -93,15 +122,16 @@ class AgnosticOptimizer:
             return self._betas
         # Compute betas if possible
         if self._factors_df is not None and self._market_factor_name is not None and self._returns_df is not None:
-            market_factor = self._factors_df[self._market_factor_name].values.reshape(-1, 1)
-            betas = np.empty(self.N)
-            for i, asset in enumerate(self._returns_df.columns):
-                y = self._returns_df[asset].values
-                X = market_factor
-                cov_yx = np.cov(y, X.T, ddof=1)[0, 1]
-                var_x = np.var(X, ddof=1)
-                betas[i] = cov_yx / var_x
-            self._betas = betas
+            dates = self._returns_df.index
+            if (not self._factors_df.index.is_unique or not self._factors_df.columns.is_unique
+                    or self._market_factor_name not in self._factors_df or len(dates) < 2):
+                raise ValueError("Expected a unique market factor and matching observations")
+            market = self._factors_df[self._market_factor_name].reindex(dates).to_numpy(dtype=float)
+            if not np.isfinite(market).all() or np.ptp(market) == 0:
+                raise ValueError("Market returns must cover all dates and have positive variance")
+            centered = market - market.mean()
+            returns = self._returns_df.to_numpy(dtype=float)
+            self._betas = (returns - returns.mean(axis=0)).T @ centered / (centered @ centered)
             return self._betas
         raise ValueError("Betas are required for this method. Provide betas or enough data to estimate them.")
 
@@ -119,30 +149,19 @@ class AgnosticOptimizer:
         Returns:
         - result.x: optimal weights
         """
-        if options is None:
-            options = {'disp': False}
-        result = minimize(objective, w0, bounds=bounds, constraints=constraints, method=method, options=options)
-        return result.x
+        settings = {'ftol': 1e-12, 'maxiter': 1000, **(options or {})}
+        result = minimize(objective, w0, bounds=bounds, constraints=constraints, method=method, options=settings)
+        if not result.success:
+            raise RuntimeError(f"Optimization failed: {result.message}")
+        w = result.x
+        if (not np.isfinite(result.fun) or not np.isfinite(w).all()
+                or abs(w.sum() - 1) > 1e-8 or (w < self.min_weight - 1e-8).any()
+                or (w > self.max_weight + 1e-8).any()):
+            raise RuntimeError("Infeasible or nonfinite optimizer result")
+        return w
     
     def _sum_to_one_constraint(self):
         return {'type': 'eq', 'fun': lambda w: np.sum(w) - 1}
-
-    def _clean_weights(self, w, tol=1e-6, decimals=4):
-        """
-        Clean up tiny numerical artifacts and round weights.
-        
-        Parameters:
-        - w: (N,) array of weights
-        - tol: tolerance for zeroing out small weights
-        - decimals: number of decimals to round to
-        
-        Returns:
-        - (N,) array of cleaned weights
-        """
-        w = np.array(w)
-        w[np.abs(w) < tol] = 0.0
-        w = w / w.sum()  # Renormalize
-        return np.round(w, decimals)
 
     def global_min_variance(self):
         """
@@ -151,15 +170,17 @@ class AgnosticOptimizer:
         Returns:
         - pd.Series: Portfolio weights with asset tickers as index
         """
+        # Constant scaling keeps numerical tolerances independent of return frequency.
+        scaled = self.Sigma / np.max(np.diag(self.Sigma))
+
         def objective(w):
-            return w @ self.Sigma @ w
+            return w @ scaled @ w
 
         bounds = [(self.min_weight, self.max_weight) for _ in range(self.N)]
         
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
         w = self._solve(objective, bounds, constraints, w0)
-        w = self._clean_weights(w)
         
         # Return as Series with ticker index if returns_df is available
         if self._returns_df is not None:
@@ -176,14 +197,15 @@ class AgnosticOptimizer:
         def objective(w):
             numerator = np.sum(w * self.volatilities)
             denominator = np.sqrt(w @ self.Sigma @ w)
-            return - numerator / denominator
+            if denominator <= 0:
+                raise ValueError("Portfolio volatility must be positive")
+            return -numerator / denominator
 
         bounds = [(self.min_weight, self.max_weight) for _ in range(self.N)]  # long-only
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
 
         w = self._solve(objective, bounds, constraints, w0)
-        w = self._clean_weights(w)
         
         # Return as Series with ticker index if returns_df is available
         if self._returns_df is not None:
@@ -197,19 +219,24 @@ class AgnosticOptimizer:
         Returns:
         - pd.Series: Portfolio weights with asset tickers as index
         """
-        betas = self.betas  # will compute or raise if not available
+        betas = self.betas
+        scale = np.max(np.abs(betas))
+        if scale == 0:
+            raise ValueError("Beta-to-risk requires a nonzero exposure")
+        betas = betas * (np.sqrt(np.max(np.diag(self.Sigma))) / scale)
 
         def objective(w):
             numerator = np.dot(w, betas)
             denominator = np.sqrt(w @ self.Sigma @ w)
-            return - numerator / denominator
+            if denominator <= 0:
+                raise ValueError("Portfolio volatility must be positive")
+            return -numerator / denominator
 
         bounds = [(self.min_weight, self.max_weight) for _ in range(self.N)]  # long-only
         constraints = [self._sum_to_one_constraint()]
         w0 = np.ones(self.N) / self.N
 
         w = self._solve(objective, bounds, constraints, w0)
-        w = self._clean_weights(w)
         
         # Return as Series with ticker index if returns_df is available
         if self._returns_df is not None:
@@ -225,6 +252,8 @@ class AgnosticOptimizer:
         - (N,) array of risk contributions
         """
         port_var = w @ self.Sigma @ w
+        if port_var <= 0:
+            raise ValueError("Risk shares require positive portfolio variance")
         marginal_contrib = self.Sigma @ w
         risk_contrib = w * marginal_contrib / port_var
         return risk_contrib
@@ -239,7 +268,7 @@ class AgnosticOptimizer:
         n = self.N
         target_rc = np.ones(n) / n
         w0 = np.ones(n) / n
-        bounds = [(0, 1) for _ in range(n)]
+        bounds = [(self.min_weight, self.max_weight) for _ in range(n)]
         constraints = [self._sum_to_one_constraint()]
 
         def msd_risk(w):
@@ -247,7 +276,10 @@ class AgnosticOptimizer:
             return np.sum((rc - target_rc) ** 2)
 
         w = self._solve(msd_risk, bounds, constraints, w0)
-        w = self._clean_weights(w)
+        if np.max(np.abs(self._risk_contribution(w) - target_rc)) > 1e-4:
+            if self.min_weight == 0 and self.max_weight == 1:
+                raise RuntimeError("Equal risk contributions were not achieved")
+            warnings.warn("Approximate risk parity under allocation bounds", RuntimeWarning, stacklevel=2)
         
         # Return as Series with ticker index if returns_df is available
         if self._returns_df is not None:
