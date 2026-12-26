@@ -3,7 +3,37 @@
 
 The same investment can be studied from different angles. We can start with an amount invested and follow its evolution through time. We can also start with several assets and ask how much to allocate to each one. In the second case, we have to decide how to estimate the inputs before interpreting the allocation.
 
-The Q numbers identify research questions. They do not imply that a study has been validated. The links below refer to the implementation in this repository. Each study will have its own scope, checks and limitations.
+## Current verification
+
+All eleven studies reached technical closure within their individual scopes. The numbers identify questions. For example, I needed Q04 to calculate the returns I used in Q01. The order in which I verified the studies followed those dependencies.
+
+| Study | What did I check? | Where does the conclusion stop? |
+|---|---|---|
+| Q01 · Historical wealth | Initial wealth, distributions, drawdown and purchasing power | Opening CPI and income coverage affect the first period. |
+| Q02 · Wealth attribution | Two decompositions reconcile with ending wealth | Inflation changes the unit of account. Dividend forecasts remain open. |
+| Q03 · Buy-and-hold | Both engines agree on common controlled examples | Check metadata for risk-free and inflation fallbacks. Full historical replay remains open. |
+| Q04 · Data and returns | Trading dates, cache alignment, missing observations and return conventions | Provider adjustments can differ. A missing payment record cannot establish zero income. |
+| Q05 · Fixed income | Bond prices, duration and convexity under the stated conventions | The rate simulation uses illustrative parameters. |
+| Q06 · Mean-variance | Two optimisation engines and the ETF backtest | A target return is an input. Solver convergence depends on the problem. |
+| Q07 · Agnostic portfolios | Allocation rules, constraints and realised risk contributions | Binding bounds can prevent exact risk parity. |
+| Q08 · Covariance | Estimators, rolling windows and losses | A realised matrix is a proxy. A singular reference precludes the standard Stein loss. |
+| Q09 · Factor returns | Monthly alignment and explanatory holdout | Realised factors become known after the month. Selecting a model on the holdout uses that evidence. |
+| Q10 · Rolling regression | Training boundaries, global tuning and reproduction of saved choices | A globally chosen penalty cannot be treated as a fresh choice at each earlier date. |
+| Q11 · Rolling portfolios | Trading dates, weight drift, turnover and wealth | I chose a fixed universe for long histories and accepted survivorship bias. Capitalisation tests use synthetic inputs. |
+
+On 2026-12-26 the [offline selection](#offline-test-selection) ran in a fresh locked uv environment from `c82d107` with Python 3.13.16. All 97 installed packages were compatible. **464 tests passed, zero failed, 16 were deselected and 271 warnings were reported.** The exclusions cover five live-data cases and eleven stored-pickle cases. All 261 code cells in 13 notebooks compiled after IPython transformation. Execution evidence comes from the individual studies below. The final run checked syntax only for notebooks.
+
+I kept the historical datasets for the original exercises. Their provenance and redistribution rights need separate review before publication. The code licence alone cannot establish permission to redistribute third-party data.
+
+## Questions I would revisit
+
+- **Risk estimation.** What can I learn about an estimator if my reference matrix is itself estimated? I would start with normal samples and the Wishart distribution, compare losses and shrinkage rules, then study RiskMetrics EWMA and GARCH.
+- **Portfolio construction.** How much of a change in risk contributions comes from the covariance matrix and how much from binding constraints? I would compare robust allocations and constrained risk budgets.
+- **Factor models.** Can the factors help me before the month begins? I would separate estimation, model selection and an untouched forecast period, and estimate factor premia using information available at each date.
+- **Trading.** How much return remains after turnover costs? I would first keep the universe fixed, then measure separately the effect of historical constituents, delistings, liquidity and execution.
+- **Fixed income.** If two bonds have the same duration, will they respond equally to a change in the slope of the curve? I would compare key-rate exposures, immunisation and calibrated rate models.
+
+These are directions for further study. The original roadmap records the ideas I had when I started.
 
 ## From prices to wealth
 
@@ -36,6 +66,10 @@ The Q numbers identify research questions. They do not imply that a study has be
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Verification history
+
+Each entry records the results available at that phase. Earlier failures were addressed in subsequent studies. The [current verification](#current-verification) gives the final totals. Q05 results appear in the [fixed-income entry](#fixed-income).
 
 ## Q11 offline verification
 
@@ -127,6 +161,8 @@ Phase 0 used a disposable copy of the working tree, a fresh Python 3.13.16 envir
 uv run --locked --offline pytest -q --tb=short \
   -k 'not (standardize_real_yahoo_data or standardize_xle or multi_ticker_monthly_returns_real_data or btc_weekly_returns_real_data or btc_legacy_vs_universal_returns or prepare_core_assets_can_load)'
 ```
+
+### Historical Phase 0 baseline
 
 Of 141 collected cases, 5 live-data cases and 11 cases loading stored pickles were excluded. Pytest reported **111 passed, 14 failed and 43 warnings**. Three cache checks returned booleans instead of asserting the result. Their reported passes do not establish cache correctness.
 

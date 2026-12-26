@@ -8,7 +8,9 @@ Suppose I had invested a given amount in the S&P 500. How much would I have toda
 
 These are three different questions. In QuantInsightLab, I explored them as I was learning about returns, portfolio construction and the estimation of risk. The [research map](docs/research/research_index.md) follows each question from the notes to the implementation and the examples.
 
-The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03, Q02, Q05, Q06, Q07, Q08, Q09, Q10 and Q11 have since completed offline verification.
+I started by implementing what I was learning. As the framework grew, I found it easier to study some questions separately. WealthPathAnalyzer, FinDataPipeline and MVO_Covariance_Estimation grew out of this work. I have kept the experiments together here so I can still follow a question from the first price observation to the final portfolio value.
+
+**Q01–Q11 have completed technical closure.** The [verification summary](docs/research/research_index.md#current-verification) records what I checked and the limits of each result. The [questions I would revisit](docs/research/research_index.md#questions-i-would-revisit) explain where I would pick up the research.
 
 ### Q04 · How do we get from prices to returns?
 
@@ -69,9 +71,11 @@ The first command creates a local `.venv` with Python 3.13, the research depende
 
 Select `.venv/bin/python` in your notebook editor. Start by reading the [technical wealth example](notebooks/performance/WealthJourney_2025_technical.ipynb). Check the paths, data sources and operations in each notebook before running cells. Some examples use older imports or write to disk. Only load pickle files from trusted sources.
 
-The last command lists tests without running them. Some tests request live prices. See the [offline test selection](docs/research/research_index.md#offline-test-selection) for the scope and results of the baseline.
+The last command lists tests without running them. Some tests request live prices. See the [offline test selection](docs/research/research_index.md#offline-test-selection) for the test filter and isolation precautions.
 
 ### Contributions
+
+**Repository review.** I retained the original research questions, educational material and roadmap. AI assistance covered the final offline checks and documentation consolidation. The cross-study verification table and future research summary were AI-generated from the individual reviews.
 
 The original project includes the research notes, code, notebooks and historical tests. During Phase 0, AI assistance was used for the uv configuration, two module import corrections, pytest discovery, verification and documentation. The existing tests were retained. No new financial calculations or tests were added in this phase.
 
@@ -98,6 +102,8 @@ The original project includes the research notes, code, notebooks and historical
 ---
 
 ## Original project description and roadmap
+
+*Historical text preserved below. The development status, setup instructions and plans reflect the original project. For the current environment see [Running the examples](#running-the-examples). Third-party dataset redistribution rights remain unverified.*
 
 **QuantInsightLab** is a modular, research-grade investment analysis engine designed to help retail investors and learners evaluate asset performance, construct robust portfolios, and make better data-informed investment decisions.
 
