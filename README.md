@@ -8,7 +8,7 @@ Suppose I had invested a given amount in the S&P 500. How much would I have toda
 
 These are three different questions. In QuantInsightLab, I explored them as I was learning about returns, portfolio construction and the estimation of risk. The [research map](docs/research/research_index.md) follows each question from the notes to the implementation and the examples.
 
-The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03, Q02 and Q05 have since completed offline verification. The other studies remain open for individual review.
+The original project description and roadmap below capture what I set out to build. Some ideas remained on the roadmap. Phase 0 verified the shared Python environment and established a baseline for the existing tests. Q04, Q01, Q03, Q02, Q05 and Q06 have since completed offline verification. The other studies remain open for individual review.
 
 ### Q04 · How do we get from prices to returns?
 
@@ -29,6 +29,10 @@ If I received $20 in dividends, why did I end up with $22 more than the value of
 ### Q05 · What do I pay for a bond between two coupon dates?
 
 Follow the [Treasury example](notebooks/fixed_income/bond_math_tester.ipynb) from the purchase of the bond to its sale or redemption. Then use the [worked examples on duration and convexity](docs/fixed_income.md) to see how much the price changes when the yield increases.
+
+### Q06 · If I target an 8% return, what do I earn?
+
+Use the [mean-variance walkthrough](notebooks/portfolio/MVO_walkthrough.ipynb) to choose an allocation at the end of 2020. Then follow the [two optimisation engines and the buy-and-hold calculation](docs/mean_variance.md) to see what happened to $100 over the next 56 months.
 
 ### Running the examples
 
@@ -58,6 +62,8 @@ The original project includes the research notes, code, notebooks and historical
 **Phase 3 · AI-assisted corrections and AI-generated material.** I developed the original three-strategy comparison, decomposition functions, dividend analytics and notebook investigation. AI assistance covered the corrections, notebook and plotting updates, offline verification and research map. The [methodology guide](docs/wealth_attribution_and_return_decomposition.md), [attribution tests](tests/test_q02_attribution.py) and [dividend metric tests](tests/test_q02_dividend_metrics.py) were AI-generated.
 
 **Phase 4 · AI contributions.** I developed the original bond mathematics, risk measures, simulation and notebook examples. AI assistance covered calculation and notebook corrections, verification and reading links. The [fixed-income guide](docs/fixed_income.md) and [Q05 regression suite](tests/test_q05_fixed_income.py) were AI-generated.
+
+**Phase 5 · AI contributions.** I developed the mean-variance notes, both optimisation engines and the ETF study. AI assistance covered solver checks, numerical precision, backtest and scenario corrections, notebook updates, verification and documentation links. The [Q06 methodology guide](docs/mean_variance.md) and [Q06 regression tests](tests/test_q06_portfolio.py) were AI-generated.
 
 ---
 

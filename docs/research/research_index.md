@@ -21,7 +21,7 @@ The Q numbers identify research questions. They do not imply that a study has be
 
 ## From inputs to portfolio weights
 
-**Q06 · What trade-off between expected return and risk is available?** Follow the [mean-variance notes](../../modules/portfolio/mean_var_core.md), [walkthrough](../../notebooks/portfolio/MVO_walkthrough.ipynb) and [optimization routines](../../src/portfolio/mean_var_utils.py). Begin with given expected returns and a covariance matrix.
+**Q06 · What trade-off between expected return and risk is available?** Follow the [mean-variance notes](../../modules/portfolio/mean_var_core.md), [walkthrough](../../notebooks/portfolio/MVO_walkthrough.ipynb) and [optimization routines](../../src/portfolio/mean_var_utils.py). Compare the [two engines and the investment results](../mean_variance.md) using the same expected returns and covariance matrix.
 
 **Q07 · How can we allocate without specifying expected returns?** Compare the objectives in [Robust MVO, Part 1](../../notebooks/portfolio/MVO_Robust_Part_1.ipynb) with the [optimizer](../../src/estimators/AgnosticOptimizer.py). Minimum variance, maximum diversification and equal risk contributions still depend on estimates of risk.
 
@@ -36,6 +36,10 @@ The Q numbers identify research questions. They do not imply that a study has be
 ## Related projects
 
 Three studies were developed further as standalone projects. WealthPathAnalyzer grew out of Q01–Q03, FinDataPipeline out of Q04 and MVO_Covariance_Estimation out of Q08. Their implementations have since diverged. In particular, compare the periods used to construct the reference covariance before comparing loss figures. Q05 also shares calculations with BondPricer. The direction of that relationship has not been established.
+
+## Q06 offline verification
+
+All 34 [Q06 tests](../../tests/test_q06_portfolio.py) passed with Python 3.13.16. The 22 code cells in the [walkthrough](../../notebooks/portfolio/MVO_walkthrough.ipynb) ran offline and reproduced the saved numerical results. The [repository-wide run](#offline-test-selection) recorded 300 passes, including those 34, with 16 exclusions and the same seven failures in Q07 and Q11.
 
 ## Q02 offline verification
 

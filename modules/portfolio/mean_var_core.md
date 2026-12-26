@@ -300,7 +300,7 @@ In this setting, **all investors hold the same tangency portfolio of risky asset
 
 ## Model Implementation Guide
 
-This section outlines the high-level steps for implementing the mean-variance optimization framework. For a practical example, see [mean_var_approach.ipynb](../../notebooks/portfolio/mean_var_approach.ipynb).
+This section outlines the high-level steps for implementing the mean-variance optimization framework. For a practical example, see [MVO_walkthrough.ipynb](../../notebooks/portfolio/MVO_walkthrough.ipynb).
 
 
 **Step 1: Define the Investment Universe**
@@ -346,7 +346,7 @@ This framework provides a systematic approach to constructing, analyzing, and st
 ## Further discussions 
 
 ### Inputs estimations
-The practical implementation of the mean-variance model is highly sensitive to the quality of its inputs. In real-world settings, neither expected returns nor covariances are known with certainty — they must be estimated from data. Even small errors in return estimates can lead to large swings in the portfolio weights. See Step 5 in [mean_var_approach.ipynb](../../notebooks/portfolio/mean_var_approach.ipynb)
+The practical implementation of the mean-variance model is highly sensitive to the quality of its inputs. In real-world settings, neither expected returns nor covariances are known with certainty — they must be estimated from data. Even small errors in return estimates can lead to large swings in the portfolio weights. See Step 6 in [MVO_walkthrough.ipynb](../../notebooks/portfolio/MVO_walkthrough.ipynb)
 
 - **Historical return estimates** suffer from:
     - High variance and low out-of-sample reliability.
@@ -435,7 +435,7 @@ Understanding this model equips investors and analysts with a structured way to 
 | `msr()`                   | Compute weights for maximum Sharpe ratio portfolio     |
 | `msr_timevarying_rf()`    | MSR with time-varying or excess returns                |
 | `gmv()`                   | Global Minimum Volatility portfolio weights            |
-| `optimal_weights()`       | Grid of efficient frontier weights                     |
+| `optimal_weights()`       | Full minimum-variance boundary, including the lower branch                     |
 | `apply_mean_var()`        | Apply mean-variance optimization over rolling windows  |
 | `plot_ef()`               | Plot efficient frontier and key portfolios             |                           
 | `buy_and_hold()`          | Buy-and-hold backtest and performance summary          |
@@ -450,3 +450,4 @@ Understanding this model equips investors and analysts with a structured way to 
 
 - `src/portfolio/mean_var_utils.py`
 - (Depends on) `src/portfolio/core.py`, `src/performance/statistics.py`
+- [Generalized optimizer](../../src/portfolio/MVO.py) and [worked comparison of both engines](../../docs/mean_variance.md)

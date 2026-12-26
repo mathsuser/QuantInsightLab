@@ -37,6 +37,9 @@ def minimize_vol(target_return, er, cov):
     Returns the optimal weights that achieve the target return
     given a set of expected returns and a covariance matrix
     """
+    core._check_mvo_inputs(cov, er, target_return)
+    if er.min() == er.max():
+        return gmv(cov)
     n = er.shape[0]
     init_guess = np.repeat(1/n, n)
     bounds = ((0.0, 1.0),) * n # an N-tuple of 2-tuples!
@@ -50,10 +53,10 @@ def minimize_vol(target_return, er, cov):
     }
     weights = minimize(core.portfolio_vol, init_guess,
                        args=(cov,), method='SLSQP',
-                       options={'disp': False},
+                       options={'disp': False, 'ftol': 1e-11, 'maxiter': 1000},
                        constraints=(weights_sum_to_1,return_is_target),
                        bounds=bounds)
-    return weights.x
+    return core._check_solution(weights, bounds, er, target_return)
 
 def msr(riskfree_rate, er, cov):
     """
@@ -78,6 +81,7 @@ def msr(riskfree_rate, er, cov):
     weights_sum_to_1 = {'type': 'eq',
                         'fun': lambda weights: np.sum(weights) - 1
     }
+    core._check_mvo_inputs(cov, er, rf=riskfree_rate)
     def neg_sharpe(weights, riskfree_rate, er, cov):
         """
         Returns the negative of the sharpe ratio
@@ -89,10 +93,10 @@ def msr(riskfree_rate, er, cov):
     
     weights = minimize(neg_sharpe, init_guess,
                        args=(riskfree_rate, er, cov), method='SLSQP',
-                       options={'disp': False},
+                       options={'disp': False, 'ftol': 1e-11, 'maxiter': 1000},
                        constraints=(weights_sum_to_1,),
                        bounds=bounds)
-    return weights.x
+    return core._check_solution(weights, bounds)
 
 
 # Time varying risk free rate 
@@ -115,6 +119,7 @@ def msr_timevarying_rf(er_excess, cov):
         - The optimization is performed under long-only constraints (no short selling).
     """
 
+    core._check_mvo_inputs(cov, er_excess)
     n = er_excess.shape[0]
     init_guess = np.repeat(1/n, n)
     bounds = ((0.0, 1.0),) * n
@@ -124,20 +129,23 @@ def msr_timevarying_rf(er_excess, cov):
         vol = core.portfolio_vol(w, cov)
         return -r / vol
     result = minimize(neg_sharpe, init_guess, args=(er_excess, cov), method='SLSQP',
+                      options={'ftol': 1e-11, 'maxiter': 1000},
                       constraints=(weights_sum_to_1,), bounds=bounds)
-    return result.x
+    return core._check_solution(result, bounds)
 
 def gmv(cov):
     """
     Returns the weights of the Global Minimum Volatility portfolio
     given a covariance matrix
     """
+    core._check_mvo_inputs(cov)
     n = cov.shape[0]
-    return msr(0, np.repeat(1, n), cov)
+    # Scale the inverse-volatility objective without changing its maximum.
+    return msr(0, np.ones(n), cov / np.max(np.diag(cov)))
 
 def optimal_weights(n_points, er, cov):
     """
-    Returns a list of weights that represent a grid of n_points on the efficient frontier
+    Returns a list of weights that represent a grid of n_points on the full minimum-variance boundary
     """
     target_rs = np.linspace(er.min(), er.max(), n_points)
     weights = [minimize_vol(target_return, er, cov) for target_return in target_rs]
@@ -159,14 +167,14 @@ def apply_mean_var(rf, inputs_df):
         period_label = f"{row['Start Date']} to {row['End Date']}"
         
         # Optimal weights
-        w_msr = pd.Series(msr(rf, rets, cov), index=rets.index).round(4)
+        w_msr = pd.Series(msr(rf, rets, cov), index=rets.index)
         weights_records.append(w_msr)
         period_labels.append(period_label)
 
         # Performance metrics
-        r_msr = core.portfolio_return(w_msr, rets).round(4)
-        vol_msr = (core.portfolio_vol(w_msr, cov)).round(4)
-        sharpe_msr = ((r_msr - rf) / vol_msr).round(4)
+        r_msr = core.portfolio_return(w_msr, rets)
+        vol_msr = core.portfolio_vol(w_msr, cov)
+        sharpe_msr = (r_msr - rf) / vol_msr
 
         stats_records.append({
             "Period": period_label,
@@ -195,7 +203,17 @@ def plot_ef(n_points, er, cov, style='.-', legend=False, show_cml=False, riskfre
         "Returns": rets, 
         "Volatility": vols
     })
-    ax = ef.plot.line(x="Volatility", y="Returns", style=style, legend=legend)
+    # Keep the full boundary and include the exact GMV turning point on both branches.
+    minimum = gmv(cov)
+    turning = pd.DataFrame({"Returns": [core.portfolio_return(minimum, er)],
+                            "Volatility": [core.portfolio_vol(minimum, cov)]})
+    threshold = turning.iloc[0]["Returns"]
+    upper = pd.concat([turning, ef[ef.Returns > threshold]])
+    lower = pd.concat([ef[ef.Returns < threshold], turning])
+    ax = upper.plot.line(x="Volatility", y="Returns", style=style, label="Efficient frontier", legend=legend)
+    ax.plot(lower.Volatility, lower.Returns, "--", color="grey", label="Inefficient branch")
+    if legend:
+        ax.legend()
     if show_cml:
         ax.set_xlim(left = 0)
         # get MSR
@@ -292,28 +310,34 @@ def buy_and_hold(returns_df, weights, start_date, end_date, initial_wealth=1.0, 
     else:
         weights = weights.loc[rets.columns]
 
-    # 3. Portfolio return series
-    port_rets = rets @ weights
+    if isinstance(rets.index, pd.DatetimeIndex) and not np.all(np.diff(rets.index.to_period("M").asi8) == 1):
+        raise ValueError("CAGR requires consecutive monthly observations")
+    if (rets.empty or not rets.columns.is_unique or not weights.index.equals(rets.columns)
+            or not rets.index.is_monotonic_increasing or not rets.index.is_unique
+            or not np.isfinite(rets.values).all() or (rets < -1).any().any()
+            or not np.isfinite(weights).all() or (weights < 0).any()
+            or abs(weights.sum() - 1) > 1e-8 or not np.isfinite(initial_wealth) or initial_wealth <= 0):
+        raise ValueError("Expected chronological monthly returns and fully invested long-only weights")
 
-    # 4. Wealth path
-    wealth = (1 + port_rets).cumprod() * initial_wealth
-
+    # Buy each sleeve once. Relative values drift as returns accumulate.
+    asset_wealth = (1 + rets).cumprod() * weights * initial_wealth
+    wealth = asset_wealth.sum(axis=1)
     if not return_all:
         return wealth
 
     # 5. CAGR
-    n_years = len(port_rets) / 12
+    n_years = len(rets) / 12
     cagr = (wealth.iloc[-1] / initial_wealth) ** (1 / n_years) - 1
 
-    # 6. Final asset weights (due to compounding drift)
-    asset_wealth = (1 + rets).cumprod() * weights * initial_wealth
-    final_weights = asset_wealth.iloc[-1] / asset_wealth.iloc[-1].sum()
-    final_weights = final_weights.round(4)
+    # 6. Final asset weights
+    if wealth.iloc[-1] <= 0:
+        raise ValueError("No remaining wealth to allocate")
+    final_weights = asset_wealth.iloc[-1] / wealth.iloc[-1]
 
     return {
         "Wealth Path": wealth,
-        "Final Wealth": round(wealth.iloc[-1], 4),
-        "CAGR": round(cagr, 4),
+        "Final Wealth": wealth.iloc[-1],
+        "CAGR": cagr,
         "Final Weights": final_weights
     }
 

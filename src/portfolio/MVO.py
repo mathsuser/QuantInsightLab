@@ -18,6 +18,7 @@ This module is the recommended interface for all new MVO research and production
 import numpy as np
 from typing import Callable, Dict, Optional, Tuple
 from scipy.optimize import minimize
+from src.portfolio.core import _check_mvo_inputs, _check_solution
 
 # ============================================================
 # Core helpers
@@ -46,13 +47,10 @@ def _solve_slsqp(objective: Callable[[np.ndarray], float],
                  bounds: Tuple[Tuple[float, float], ...],
                  constraints: Tuple[dict, ...],
                  options: Optional[dict] = None) -> np.ndarray:
-    if options is None:
-        options = {'disp': False, 'maxiter': 10_000}
+    options = {'disp': False, 'maxiter': 10_000, 'ftol': 1e-11, **(options or {})}
     res = minimize(objective, w0, method='SLSQP',
                    bounds=bounds, constraints=constraints, options=options)
-    if not res.success:
-        raise RuntimeError(f"Optimization failed: {res.message}")
-    return res.x
+    return _check_solution(res, bounds)
 
 
 # ============================================================
@@ -163,6 +161,10 @@ def optimize(objective_name: str,
     Returns:
         Optimal weight vector (np.ndarray).
     """
+    _check_mvo_inputs(cov, mu, target_return, rf, bounds)
+    cov = np.asarray(cov, dtype=float)
+    if mu is not None:
+        mu = np.asarray(mu, dtype=float)
     n = cov.shape[0]
     if bounds is None:
         bounds = ((0.0, 1.0),) * n
@@ -180,7 +182,9 @@ def optimize(objective_name: str,
     # Select the objective family and build the objective function f(w)
     if objective_name in _OBJECTIVES_RETURN_FREE:
         factory = _OBJECTIVES_RETURN_FREE[objective_name]
-        obj = factory(cov, **objective_kwargs)
+        # Constant scaling preserves the minimizer across covariance units.
+        sigma = cov / np.max(np.diag(cov)) if objective_name in ("gmv", "erc", "min_variance_target") else cov
+        obj = factory(sigma, **objective_kwargs)
 
     elif objective_name in _OBJECTIVES_RATIO:
         factory = _OBJECTIVES_RATIO[objective_name]
@@ -198,14 +202,26 @@ def optimize(objective_name: str,
         if mu is None or target_return is None:
             raise ValueError(f"Objective '{objective_name}' requires mu and target_return.")
         factory = _OBJECTIVES_TARGET[objective_name]
-        obj = factory(cov, **objective_kwargs)
+        # Constant scaling preserves the minimizer across covariance units.
+        sigma = cov / np.max(np.diag(cov)) if objective_name in ("gmv", "erc", "min_variance_target") else cov
+        obj = factory(sigma, **objective_kwargs)
         # add target-return constraint
-        constraints = constraints + (_target_return_constraint(mu, target_return),)
+        if mu.min() != mu.max():
+            constraints = constraints + (_target_return_constraint(mu, target_return),)
+        elif target_return != mu[0]:
+            raise ValueError("Infeasible target return")
 
     else:
         raise ValueError(f"Unknown objective '{objective_name}'.")
 
-    return _solve_slsqp(obj, w0, bounds, constraints, options)
+    w = _solve_slsqp(obj, w0, bounds, constraints, options)
+    if objective_name in _OBJECTIVES_TARGET and abs(w @ mu - target_return) > 1e-8:
+        raise RuntimeError("Target return was not achieved")
+    if objective_name == "erc":
+        variance = w @ cov @ w
+        if variance <= 0 or np.max(np.abs(_risk_contrib(w, cov) / variance - 1/n)) > 1e-4:
+            raise RuntimeError("Equal risk contributions were not achieved")
+    return w
 
 
 # ============================================================

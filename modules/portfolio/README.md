@@ -12,6 +12,8 @@ Aspiring quants, finance students, and advanced retail investors seeking a princ
 - [📘 Classical Mean-Variance Optimization](./mean_var_core.md)  
   The foundational Markowitz framework, including assumptions, math, and implementation for strategic asset allocation.
 
+- [From estimated returns to realised wealth](../../docs/mean_variance.md) — compare the two engines and follow the [nine-ETF walkthrough](../../notebooks/portfolio/MVO_walkthrough.ipynb).
+
 ### 🧠 Advanced Framework
 - [🧠 Enhanced Mean-Variance Framework](./mean_var_advanced.md)  
   Overview of robust portfolio construction using better inputs, priors, and economic structure.

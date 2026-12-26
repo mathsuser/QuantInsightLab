@@ -138,3 +138,37 @@ def calculate_wealth_path(ret_series, rf_series=None, initial_wealth=1.0):
         total_ret = ret_series
     wealth = initial_wealth * (1 + total_ret).cumprod()
     return wealth
+
+def _check_mvo_inputs(cov, er=None, target=None, rf=0., bounds=None):
+    if isinstance(cov, pd.DataFrame):
+        if not cov.index.is_unique or not cov.index.equals(cov.columns):
+            raise ValueError("Covariance axes must have the same unique asset order")
+        if isinstance(er, pd.Series) and not er.index.equals(cov.index):
+            raise ValueError("Expected returns and covariance must share asset order")
+    c = np.asarray(cov, dtype=float)
+    if (c.ndim != 2 or not len(c) or c.shape[0] != c.shape[1]
+            or not np.isfinite(c).all() or not np.allclose(c, c.T, atol=1e-12, rtol=1e-10)
+            or np.linalg.eigvalsh(c)[0] < -1e-12 or np.max(np.diag(c)) <= 0):
+        raise ValueError("Expected a finite symmetric positive semidefinite covariance with nonzero risk")
+    if not np.isfinite(rf):
+        raise ValueError("Invalid risk-free rate")
+    if er is not None:
+        mu = np.asarray(er, dtype=float)
+        if mu.shape != (len(c),) or not np.isfinite(mu).all():
+            raise ValueError("Expected one finite return per asset")
+        if target is not None and (not np.isfinite(target) or
+                (bounds is None and not mu.min() <= target <= mu.max())):
+            raise ValueError("Infeasible target return")
+
+
+def _check_solution(result, bounds, er=None, target=None):
+    if not result.success:
+        raise RuntimeError(f"Optimization failed: {result.message}")
+    w = result.x
+    if (not np.isfinite(result.fun) or not np.isfinite(w).all()
+            or abs(w.sum() - 1) > 1e-8
+            or any((lo is not None and x < lo - 1e-8) or (hi is not None and x > hi + 1e-8)
+                   for x, (lo, hi) in zip(w, bounds))
+            or (target is not None and abs(w @ er - target) > 1e-8)):
+        raise RuntimeError("Invalid objective or infeasible portfolio")
+    return w
